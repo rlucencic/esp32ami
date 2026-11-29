@@ -82,7 +82,8 @@ Console commands: the shared ones (`emu/console.h`) and the Amiga's
 Space, $45 Esc, $50-$59 F1-F10, $5F Help; letters by position: the
 Workbench 1.3 disk's German keymap puts Y on $31), `K <hex> 0|1`, `T
 <text>` (typed with the US keymap's keys, one every 4 frames, `\n` for
-Return: `T newshell\n` in Workbench 3.1's Execute Command), `m dx
+Return, after what's still being typed: `T newshell\n` in Workbench 3.1's
+Execute Command), `m dx
 dy btn` (the mouse; 1 left, 2 right, 4 middle; held until the next `m`;
 moves over 100 spread over 25 ms steps: one `m 0 0 1` then `m 0 0 0` is a
 click, two pairs a double-click), `j <hex>` the joystick (1 up, 2 down, 4

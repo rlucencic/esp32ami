@@ -39,11 +39,14 @@ static struct {
     volatile uint8_t joy;
 } s_in;
 
-/* Text being typed (amiga_type(), stepped by input_frame()) */
+/* Text being typed: amiga_type() adds at in, input_frame() types from out
+ * (counts that run on)
+ */
+#define TYPE_MAX    1024            /* power of two */
 static struct {
-    char text[256];
-    volatile int len;
-    int pos, phase, key;            /* key: the one down (-1: none) */
+    char text[TYPE_MAX];
+    uint32_t in, out;
+    int phase, key;                 /* key: the one down (-1: none) */
     bool shift;
 } s_type = { .key = -1 };
 
@@ -118,17 +121,17 @@ static int ascii_key(char c, bool *shift)
 
 void amiga_type(const char *text)
 {
-    s_type.len = 0;
-    size_t n = strlen(text);
-    n = n < sizeof(s_type.text) - 1 ? n : sizeof(s_type.text) - 1;
-    memcpy(s_type.text, text, n);
-    s_type.pos = 0;
-    s_type.len = (int)n;
+    uint32_t in = s_type.in;
+    for (; *text && in - __atomic_load_n(&s_type.out, __ATOMIC_ACQUIRE) < TYPE_MAX; text++) {
+        s_type.text[in++ % TYPE_MAX] = *text;
+    }
+    __atomic_store_n(&s_type.in, in, __ATOMIC_RELEASE);
 }
 
 bool amiga_typing(void)
 {
-    return s_type.pos < s_type.len || s_type.key >= 0;
+    return __atomic_load_n(&s_type.in, __ATOMIC_ACQUIRE) != __atomic_load_n(&s_type.out, __ATOMIC_ACQUIRE)
+        || s_type.key >= 0;
 }
 
 /* Once a frame: the typed text's next key down, or the last one up */
@@ -146,9 +149,10 @@ void input_frame(void)
         s_type.phase = TYPE_FRAMES;
         return;
     }
-    while (s_type.pos < s_type.len) {
+    while (s_type.out != __atomic_load_n(&s_type.in, __ATOMIC_ACQUIRE)) {
         bool shift;
-        int k = ascii_key(s_type.text[s_type.pos++], &shift);
+        int k = ascii_key(s_type.text[s_type.out % TYPE_MAX], &shift);
+        __atomic_store_n(&s_type.out, s_type.out + 1, __ATOMIC_RELEASE);
         if (k < 0) {
             continue;
         }
