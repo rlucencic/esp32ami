@@ -535,10 +535,12 @@ static void end_dma(void)
         d->writes++;
     }
     dk.active = false;
+#ifdef AMI_JIT
     if (!dk.writing) {
         uint32_t words = dk.len & 0x3FFF;
         JIT_WRITTEN((dk.pt - 2u * words) & ami.chip_mask, ((dk.pt - 2u * words) & ami.chip_mask) + 2u * words);
     }
+#endif
     if (amiga_disk_end_hook) {
         amiga_disk_end_hook(dk.pt, dk.len & 0x3FFF, dk.writing);
     }

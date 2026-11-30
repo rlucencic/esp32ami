@@ -427,7 +427,9 @@ static void start(int at)
 #ifndef ESP_PLATFORM
     blit_count();
 #endif
+#ifdef AMI_JIT
     uint32_t d0 = blit.pt[D];
+#endif
     int cck = (blit.con1 & LINE) ? blit_line() : blit_area();
 #ifdef AMI_JIT
     {

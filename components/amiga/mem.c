@@ -1262,7 +1262,7 @@ bool mem_peek(uint32_t a, int size, uint32_t *v, int *until, uint32_t *unstable)
         return true;
     }
     if (is_cia(a) && size == 1) {
-        uint8_t b;
+        uint8_t b = 0;                  /* (*v when no CIA answers: the caller ignores it) */
         int reg = (a >> 8) & 0xF;
         bool ok = (a & 1) ? !(a & 0x1000) && cia_peek(&cia[0], reg, &b, until)
                           : !(a & 0x2000) && cia_peek(&cia[1], reg, &b, until);
