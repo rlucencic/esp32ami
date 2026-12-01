@@ -896,8 +896,9 @@ the top two bits do nothing, Aerial Racers' race sets them),
   Hyperion's load fails ~9% of the time instead of ~46% (18 of 200
   speed sequences; the Tab5 3 of 23 boots), not never (+-1.5% is worse:
   more reads come within reach). The price: any title can meet a rare
-  race now (Cricket Captain hangs in its loader with the collection's
-  input at the usual sequence). To measure such odds, vary
+  race now (Cricket Captain hung in its loader with the collection's
+  input at the usual sequence, until Musashi's STOP took a pending
+  interrupt after STOP's end, 2026-12-01, which moved its timing). To measure such odds, vary
   `AMI_DISKSEED`: the speed comes from the turn's number, so taps, insert
   frames and resets from power-on reuse the same speeds at the reads
   that matter (they gave 17 of 17 and 39 of 40 at first).
@@ -1470,9 +1471,12 @@ the top two bits do nothing, Aerial Racers' race sets them),
   Crime Does Not Pay load through a trace-vector decoder for ~160 s ("the
   game takes a while to load"; not timed on a real one). Hyperion's load
   fails ~9% of the time since the drive's speed varies (~46% before,
-  2026-11-26; a reset retries); Cricket Captain then hangs on its loader
+  2026-11-26; a reset retries); Cricket Captain then hung on its loader
   screen with the collection's input (a race in its code that 40 other
-  speed sequences didn't meet).
+  speed sequences didn't meet); since Musashi's STOP change (2026-12-01,
+  esp32emu: an interrupt pending as STOP lowers the mask taken after STOP,
+  its time counted) it reaches its menu, and 13 more of the collection's
+  96 moved a little in time (the same scenes).
 - **Clock** (the clock audit, 2026-10-21: `../esp32emu/CLAUDE.md`, To do):
   the saved offset would keep a clock set while the board's time was
   wrong (unlikely with the Tab5's RTC). (HOLD's release: fixed.)
