@@ -63,7 +63,7 @@ void rtc_init(int64_t offset, void (*changed)(int64_t offset), bool past_99)
 #endif
     s_rtc.cf = CF_24H;
 #ifdef AMI_32BIT
-    s_rtc.rp5c01 = ami.model == AMIGA_A3000;
+    s_rtc.rp5c01 = ami.cpu32;
     s_rtc.mode = 0x08;              /* timer enabled, Mode 0 */
     s_rtc.alarm[10] = 0x01;         /* 24-hour mode */
 #endif

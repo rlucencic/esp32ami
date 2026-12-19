@@ -98,13 +98,21 @@ bool gayle_present(void)
     if (ami.model == AMIGA_A3000) {
         return false;
     }
+    if (ami.model == AMIGA_A4000) {
+        return true;
+    }
 #endif
     return ami.model == AMIGA_A600 || ami.model == AMIGA_A1200 || (s_drive[0].present && ami_kick_has_ide());
 }
 
-/* Gayle's level 2 interrupt */
+/* Gayle's (or A4000 IDE's) level 2 interrupt */
 bool gayle_irq(void)
 {
+#ifdef AMI_32BIT
+    if (ami.model == AMIGA_A4000) {
+        return g.intrq;
+    }
+#endif
     return g.latched && (g.int_enable & 0x80);
 }
 
@@ -112,6 +120,12 @@ static void set_intrq(bool on)
 {
     if (on && !(g.control & CTL_NIEN)) {
         g.intrq = true;
+#ifdef AMI_32BIT
+        if (ami.model == AMIGA_A4000) {
+            ami_set_intreq(INT_PORTS);
+            return;
+        }
+#endif
         if (!g.latched) {
             g.latched = true;
             if (gayle_irq()) {
@@ -566,6 +580,21 @@ static void reg_write(uint32_t a, uint8_t v)
 
 uint8_t gayle_read8(uint32_t a)
 {
+#ifdef AMI_32BIT
+    if (ami.model == AMIGA_A4000) {
+        if (a & 1) {
+            return 0xFF;
+        }
+        uint32_t off = a & 0xFFFF;
+        if ((off & 0x1000) && ((off >> 2) & 7) == 0) {
+            return g.intrq ? 0x80 : 0;      /* $DD3020: A4000 IDE interrupt status */
+        }
+        if (!(off & 0x1000) && ((off >> 2) & 7) == 0) {
+            return (uint8_t)(data_read() >> 8);
+        }
+        return reg_read(off);
+    }
+#endif
     if ((a & 0xFF0000) == 0xDE0000) {
         uint8_t v = (uint8_t)(((GAYLE_ID | (ami.model == AMIGA_A1200)) << g.id_bit) & 0x80);
         g.id_bit = (g.id_bit + 1) & 7;
@@ -592,7 +621,8 @@ uint8_t gayle_read8(uint32_t a)
 uint16_t gayle_read16(uint32_t a)
 {
     uint32_t off = a & 0xFFFF;
-    if ((a & 0xFF0000) == 0xDA0000 && off < 0x8000 && ((off >> 2) & 7) == 0 && !(off & 0x1000)) {
+    if ((((a & 0xFF0000) == 0xDA0000 && off < 0x8000) || (a & 0xFF0000) == 0xDD0000) &&
+        ((off >> 2) & 7) == 0 && !(off & 0x1000)) {
         return data_read();
     }
     uint8_t v = gayle_read8(a & ~1u);
@@ -601,6 +631,19 @@ uint16_t gayle_read16(uint32_t a)
 
 void gayle_write8(uint32_t a, uint8_t v)
 {
+#ifdef AMI_32BIT
+    if (ami.model == AMIGA_A4000) {
+        if (a & 1) {
+            return;
+        }
+        uint32_t off = a & 0xFFFF;
+        if ((off & 0x1000) && ((off >> 2) & 7) == 0) {
+            return;                         /* $DD3020: read-only */
+        }
+        reg_write(off, v);
+        return;
+    }
+#endif
     if ((a & 0xFF0000) == 0xDE0000) {
         g.id_bit = 0;
         return;
@@ -636,7 +679,8 @@ void gayle_write8(uint32_t a, uint8_t v)
 void gayle_write16(uint32_t a, uint16_t v)
 {
     uint32_t off = a & 0xFFFF;
-    if ((a & 0xFF0000) == 0xDA0000 && off < 0x8000 && ((off >> 2) & 7) == 0 && !(off & 0x1000)) {
+    if ((((a & 0xFF0000) == 0xDA0000 && off < 0x8000) || (a & 0xFF0000) == 0xDD0000) &&
+        ((off >> 2) & 7) == 0 && !(off & 0x1000)) {
         data_write(v);
         return;
     }

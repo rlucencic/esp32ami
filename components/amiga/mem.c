@@ -345,6 +345,11 @@ static inline bool is_autoconf(uint32_t a)
 
 static inline bool is_gayle(uint32_t a)
 {
+#ifdef AMI_32BIT
+    if (ami.model == AMIGA_A4000) {
+        return a >= 0xDD2000 && a < 0xDD4000;
+    }
+#endif
     return ((a >= 0xDA0000 && a < 0xDB0000) || (a >= 0xDE1000 && a < 0xDE2000)) && gayle_present();
 }
 
@@ -356,7 +361,7 @@ static inline bool is_sdmac(uint32_t a)
 
 static inline bool is_a3000_io(uint32_t a)
 {
-    return a >= 0xDE0000 && a < 0xDF0000 && ami.model == AMIGA_A3000;
+    return a >= 0xDE0000 && a < 0xDF0000 && ami.cpu32;
 }
 
 static inline uint8_t *mem32_region(uint32_t a, uint32_t *off)

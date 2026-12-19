@@ -191,11 +191,11 @@ bool amiga_init(const amiga_config_t *config)
     memset(&ami, 0, sizeof(ami));
     ami.model = config->model;
 #ifdef AMI_32BIT
-    ami.cpu32 = config->model == AMIGA_A3000;
+    ami.cpu32 = config->model == AMIGA_A3000 || config->model == AMIGA_A4000;
 #endif
     ami.addr_mask = ami.cpu32 ? 0xFFFFFFFFu : 0xFFFFFFu;
     ami.ecs = config->ecs || config->model == AMIGA_A1200 || ami.cpu32;
-    ami.aga = config->model == AMIGA_A1200;
+    ami.aga = config->model == AMIGA_A1200 || config->model == AMIGA_A4000;
     ami.cpu_shift = config->model == AMIGA_A1200 ? 1 : ami.cpu32 ? 2 : 0;
 #ifdef AMI_32BIT
     if (ami.cpu32) {
@@ -240,9 +240,15 @@ bool amiga_init(const amiga_config_t *config)
     m68k_init();
     /* (the type before the tables' copies: they take its cycle counts) */
 #ifdef AMI_32BIT
-    m68k_set_cpu_type(ami.cpu32 ? M68K_CPU_TYPE_68030 : ami.cpu_shift ? M68K_CPU_TYPE_68EC020 : M68K_CPU_TYPE_68000);
-    m68k_set_fpu(ami.cpu32 ? ami.fpu : 0);
-    s_dbg_cpus[0].name = ami.cpu32 ? "68030" : ami.cpu_shift ? "68EC020" : "68000";
+    m68k_set_cpu_type(ami.model == AMIGA_A4000 ? M68K_CPU_TYPE_68040
+                      : ami.cpu32              ? M68K_CPU_TYPE_68030
+                      : ami.cpu_shift          ? M68K_CPU_TYPE_68EC020
+                                               : M68K_CPU_TYPE_68000);
+    m68k_set_fpu(ami.model == AMIGA_A3000 ? ami.fpu : 0);
+    s_dbg_cpus[0].name = ami.model == AMIGA_A4000 ? "68040"
+                         : ami.cpu32              ? "68030"
+                         : ami.cpu_shift          ? "68EC020"
+                                                  : "68000";
 #else
     m68k_set_cpu_type(ami.cpu_shift ? M68K_CPU_TYPE_68EC020 : M68K_CPU_TYPE_68000);
     s_dbg_cpus[0].name = ami.cpu_shift ? "68EC020" : "68000";
@@ -640,10 +646,12 @@ void amiga_get_chips(amiga_chips_t *c)
     c->z3_base = ami.z3_base;
     c->ramsey_rev = a3000_ramsey_rev();
     c->sdmac = sdmac_present();
+    c->a4000_ide = ami.model == AMIGA_A4000;
 #else
     c->mb_fast_base = 0;
     c->z3_base = 0;
     c->ramsey_rev = 0;
     c->sdmac = false;
+    c->a4000_ide = false;
 #endif
 }

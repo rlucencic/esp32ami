@@ -16,6 +16,7 @@ typedef enum {
     AMIGA_A600,
     AMIGA_A1200,                /* the 68EC020, 2 MB chip RAM, Gayle */
     AMIGA_A3000,                /* the 68030, ECS, 2 MB chip RAM, Ramsey, SDMAC/WD33C93 */
+    AMIGA_A4000,                /* the 68040, AGA, 2 MB chip RAM, Ramsey, A4000 IDE */
 } amiga_model_t;
 
 /* The CPU core's handler and cycle tables, copied (see amiga_config_t) */
@@ -135,6 +136,7 @@ typedef struct {
     uint32_t z3_base;               /* Zorro III fast RAM (0: not yet) */
     uint8_t ramsey_rev;             /* Ramsey version ($0D/$0F; 0: none) */
     bool sdmac;                     /* A3000 SuperDMAC + WD33C93A SCSI */
+    bool a4000_ide;                 /* A4000 IDE at $DD2020 */
 } amiga_chips_t;
 void amiga_get_chips(amiga_chips_t *chips);
 

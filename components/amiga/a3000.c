@@ -44,7 +44,7 @@ void a3000_reset(bool cold)
 
 uint8_t a3000_ramsey_rev(void)
 {
-    return ami.model == AMIGA_A3000 ? RAMSEY_REV_07 : 0;
+    return ami.cpu32 ? RAMSEY_REV_07 : 0;
 }
 
 uint8_t a3000_gary_ramsey_read8(uint32_t a)
