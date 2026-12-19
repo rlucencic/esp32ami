@@ -374,8 +374,10 @@ bool rp9_read(const char *path, rp9_t *r)
         uint32_t bytes = end ? (uint32_t)strtoul(end + 1, NULL, 10) : 0;
         if (strncmp(type, "chip\"", 5) == 0) {
             r->chip_ram = bytes;
-        } else if (strncmp(type, "fast\"", 5) == 0 || strncmp(type, "z3\"", 3) == 0) {
+        } else if (strncmp(type, "fast\"", 5) == 0) {
             r->fast_ram += bytes;
+        } else if (strncmp(type, "z3\"", 3) == 0) {
+            r->z3_ram += bytes;
         }
     }
     /* the floppies by priority */
@@ -417,6 +419,31 @@ static int fast_kb(uint32_t bytes)
     return bytes && !kb ? 1024 : kb;
 }
 
+#ifdef AMI_32BIT
+static int mb_fast_kb(uint32_t bytes)
+{
+    static const int sizes[] = { 2048, 4096, 8192, 16384 };
+    if (!bytes) {
+        return 0;
+    }
+    for (int i = 0; i < 4; i++) {
+        if ((uint32_t)sizes[i] * 1024u >= bytes) {
+            return sizes[i];
+        }
+    }
+    return 16384;
+}
+
+static int z3_mb_for(uint32_t bytes)
+{
+    if (!bytes) {
+        return 0;
+    }
+    uint32_t mb = (bytes + 1024u * 1024u - 1u) / (1024u * 1024u);
+    return mb <= 16 ? 16 : mb <= 32 ? 32 : 64;
+}
+#endif
+
 /* The systems as our models (Kickstart: the nearest one that model takes) */
 bool amiga_rp9_machine(const char *path, amiga_rp9_machine_t *m)
 {
@@ -428,6 +455,24 @@ bool amiga_rp9_machine(const char *path, amiga_rp9_machine_t *m)
     snprintf(m->title, sizeof(m->title), "%s", r.title);
     snprintf(m->system, sizeof(m->system), "%s", r.system);
     int rom = r.rom;
+#ifdef AMI_32BIT
+    if (strcmp(r.system, "a-4000") == 0) {
+        m->model = AMIGA_A4000;
+        m->kickstart = rom == 300 ? 300 : 310;
+        m->chip_kb = 2048;
+        m->fast_kb = r.fast_ram ? mb_fast_kb(r.fast_ram) : 16384;
+        m->z3_mb = z3_mb_for(r.z3_ram);
+        return true;
+    }
+    if (strcmp(r.system, "a-3000") == 0) {
+        m->model = AMIGA_A3000;
+        m->kickstart = rom > 0 && rom < 300 ? 204 : 310;
+        m->chip_kb = r.chip_ram > 0 && r.chip_ram <= 1024u * 1024 ? 1024 : 2048;
+        m->fast_kb = r.fast_ram ? mb_fast_kb(r.fast_ram) : 4096;
+        m->z3_mb = z3_mb_for(r.z3_ram);
+        return true;
+    }
+#endif
     if (strcmp(r.system, "a-1200") == 0 || strcmp(r.system, "a-4000") == 0) {
         m->model = AMIGA_A1200;
         m->kickstart = rom == 300 ? 300 : 310;
@@ -447,6 +492,6 @@ bool amiga_rp9_machine(const char *path, amiga_rp9_machine_t *m)
     } else {
         return false;
     }
-    m->fast_kb = fast_kb(r.fast_ram);
+    m->fast_kb = fast_kb(r.fast_ram + r.z3_ram);
     return true;
 }

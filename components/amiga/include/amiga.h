@@ -294,6 +294,7 @@ typedef struct {
     amiga_model_t model;
     int kickstart;                  /* 120, 130, 204, 205, 300, 310 */
     int chip_kb, slow_kb, fast_kb;
+    int z3_mb;                      /* Zorro III fast RAM (0, 16, 32, 64 MB) */
 } amiga_rp9_machine_t;
 bool amiga_rp9_machine(const char *path, amiga_rp9_machine_t *m);
 
