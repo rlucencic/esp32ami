@@ -249,7 +249,11 @@ void mem_update_map(void)
         uint8_t *p = ami.chip + ((b << 16) & (ami.chip_size - 1));
         s_m.rmap[b] = p;
         s_m.wmap[b] = p;
+#ifdef AMI_32BIT
+        s_m.wait[b] = ami.cpu32 ? (ami.cpu_mhz == 16 ? 9 : 14) : ami.cpu_shift ? WAIT_CHIP : 0;
+#else
         s_m.wait[b] = ami.cpu_shift ? WAIT_CHIP : 0;
+#endif
         s_m.kind[b] = ami.cpu_shift ? 0 : ON_CHIP_BUS;
     }
     /* (the 68000: slow RAM, the chips and their mirrors on the chip bus too;
@@ -318,7 +322,7 @@ static void cia_write8(uint32_t a, uint8_t v)
 /* (slow RAM's banks never get here) */
 static inline bool is_custom(uint32_t a)
 {
-    if (ami.model == AMIGA_A1200) {
+    if (ami.model == AMIGA_A1200 || ami.cpu32) {
         return a >= 0xDF0000 && a < 0xE00000;
     }
     return (a >= 0xDFF000 && a < 0xE00000) || (a >= 0xC00000 && a < 0xD80000);
@@ -344,10 +348,43 @@ static inline bool is_gayle(uint32_t a)
     return ((a >= 0xDA0000 && a < 0xDB0000) || (a >= 0xDE1000 && a < 0xDE2000)) && gayle_present();
 }
 
-/* The 68EC020's wait in the slow path: the custom chips' or a CIA's */
+#ifdef AMI_32BIT
+static inline bool is_sdmac(uint32_t a)
+{
+    return a >= 0xDD0000 && a < 0xDE0000 && sdmac_present();
+}
+
+static inline bool is_a3000_io(uint32_t a)
+{
+    return a >= 0xDE0000 && a < 0xDF0000 && ami.model == AMIGA_A3000;
+}
+
+static inline uint8_t *mem32_region(uint32_t a, uint32_t *off)
+{
+    if (ami.mb_fast_size && a - ami.mb_fast_base < ami.mb_fast_size) {
+        *off = a - ami.mb_fast_base;
+        return ami.mb_fast;
+    }
+    if (ami.z3_base && a - ami.z3_base < ami.z3_fast_size) {
+        *off = a - ami.z3_base;
+        return ami.z3_fast;
+    }
+    return NULL;
+}
+#endif
+
+/* The 68EC020/68030's wait in the slow path: the custom chips' or a CIA's */
 static inline void io_wait(uint32_t a)
 {
     if (ami.cpu_shift) {
+#ifdef AMI_32BIT
+        if (ami.cpu32) {
+            int cia_w = ami.cpu_mhz == 16 ? 22 : 35;
+            int cus_w = ami.cpu_mhz == 16 ? 9 : 14;
+            ami_cpu_wait(is_cia(a) ? cia_w : is_custom(a) ? cus_w : 0);
+            return;
+        }
+#endif
         ami_cpu_wait(is_cia(a) ? WAIT_CIA : is_custom(a) ? WAIT_CUSTOM : 0);
     }
 }
@@ -376,6 +413,14 @@ static unsigned int slow_read16(uint32_t a)
     if (is_gayle(a)) {
         return gayle_read16(a);
     }
+#ifdef AMI_32BIT
+    if (is_sdmac(a)) {
+        return sdmac_read16(a);
+    }
+    if (is_a3000_io(a)) {
+        return ((uint16_t)a3000_gary_ramsey_read8(a) << 8) | a3000_gary_ramsey_read8(a + 1);
+    }
+#endif
     return 0;
 }
 
@@ -398,6 +443,14 @@ static unsigned int slow_read8(uint32_t a)
     if (is_gayle(a)) {
         return gayle_read8(a);
     }
+#ifdef AMI_32BIT
+    if (is_sdmac(a)) {
+        return sdmac_read8(a);
+    }
+    if (is_a3000_io(a)) {
+        return a3000_gary_ramsey_read8(a);
+    }
+#endif
     return 0;
 }
 
@@ -420,6 +473,13 @@ static void slow_write16(uint32_t a, uint16_t v)
         autoconf_write16(a, v);
     } else if (is_gayle(a)) {
         gayle_write16(a, v);
+#ifdef AMI_32BIT
+    } else if (is_sdmac(a)) {
+        sdmac_write16(a, v);
+    } else if (is_a3000_io(a)) {
+        a3000_gary_ramsey_write8(a, v >> 8);
+        a3000_gary_ramsey_write8(a + 1, v & 0xFF);
+#endif
     }
 }
 
@@ -437,6 +497,12 @@ static void slow_write8(uint32_t a, uint8_t v)
         autoconf_write8(a, v);
     } else if (is_gayle(a)) {
         gayle_write8(a, v);
+#ifdef AMI_32BIT
+    } else if (is_sdmac(a)) {
+        sdmac_write8(a, v);
+    } else if (is_a3000_io(a)) {
+        a3000_gary_ramsey_write8(a, v);
+#endif
     }
 }
 
@@ -538,40 +604,130 @@ static void AMI_HOT __attribute__((noinline)) write32_000(uint32_t a, unsigned i
 static unsigned int AMI_HOT __attribute__((noinline)) read16_odd(uint32_t a)
 {
     uint32_t hi = m68k_read_memory_8(a);
-    return (hi << 8) | m68k_read_memory_8((a + 1) & 0xFFFFFF);
+    return (hi << 8) | m68k_read_memory_8((a + 1) & ami.addr_mask);
 }
 
 static unsigned int AMI_HOT __attribute__((noinline)) read32_odd(uint32_t a)
 {
     uint32_t hi = m68k_read_memory_8(a);
-    uint32_t middle = m68k_read_memory_16((a + 1) & 0xFFFFFF);
-    return (hi << 24) | (middle << 8) | m68k_read_memory_8((a + 3) & 0xFFFFFF);
+    uint32_t middle = m68k_read_memory_16((a + 1) & ami.addr_mask);
+    return (hi << 24) | (middle << 8) | m68k_read_memory_8((a + 3) & ami.addr_mask);
 }
 
 static unsigned int AMI_HOT __attribute__((noinline)) read32_split(uint32_t a)
 {
     uint32_t hi = m68k_read_memory_16(a);
-    return (hi << 16) | m68k_read_memory_16((a + 2) & 0xFFFFFF);
+    return (hi << 16) | m68k_read_memory_16((a + 2) & ami.addr_mask);
 }
 
 static void AMI_HOT __attribute__((noinline)) write16_odd(uint32_t a, unsigned int v)
 {
     m68k_write_memory_8(a, v >> 8);
-    m68k_write_memory_8((a + 1) & 0xFFFFFF, v & 0xFF);
+    m68k_write_memory_8((a + 1) & ami.addr_mask, v & 0xFF);
 }
 
 static void AMI_HOT __attribute__((noinline)) write32_odd(uint32_t a, unsigned int v)
 {
     m68k_write_memory_8(a, v >> 24);
-    m68k_write_memory_16((a + 1) & 0xFFFFFF, (v >> 8) & 0xFFFF);
-    m68k_write_memory_8((a + 3) & 0xFFFFFF, v & 0xFF);
+    m68k_write_memory_16((a + 1) & ami.addr_mask, (v >> 8) & 0xFFFF);
+    m68k_write_memory_8((a + 3) & ami.addr_mask, v & 0xFF);
 }
 
 static void AMI_HOT __attribute__((noinline)) write32_split(uint32_t a, unsigned int v)
 {
     m68k_write_memory_16(a, v >> 16);
-    m68k_write_memory_16((a + 2) & 0xFFFFFF, v & 0xFFFF);
+    m68k_write_memory_16((a + 2) & ami.addr_mask, v & 0xFFFF);
 }
+
+#ifdef AMI_32BIT
+static unsigned int AMI_HOT __attribute__((noinline)) read8_hi(uint32_t a)
+{
+    uint32_t off;
+    const uint8_t *p = mem32_region(a, &off);
+    if (p) {
+        return p[off ^ 1];
+    }
+    if (a >= 0xFF000000u && a < 0xFF010000u) {
+        return autoconf_z3_read8(a);
+    }
+    return 0;
+}
+
+static unsigned int AMI_HOT __attribute__((noinline)) read16_hi(uint32_t a)
+{
+    if (a & 1) {
+        return read16_odd(a);
+    }
+    uint32_t off;
+    const uint8_t *p = mem32_region(a, &off);
+    if (p) {
+        return rd16(p, off);
+    }
+    if (a >= 0xFF000000u && a < 0xFF010000u) {
+        return autoconf_z3_read16(a);
+    }
+    return 0;
+}
+
+static unsigned int AMI_HOT __attribute__((noinline)) read32_hi(uint32_t a)
+{
+    if (a & 1) {
+        return read32_odd(a);
+    }
+    uint32_t off;
+    const uint8_t *p = mem32_region(a, &off);
+    if (p && (a & 0xFFFF) <= 0xFFFC) {
+        return ((uint32_t)rd16(p, off) << 16) | rd16(p, off + 2);
+    }
+    return read32_split(a);
+}
+
+static void AMI_HOT __attribute__((noinline)) write8_hi(uint32_t a, unsigned int v)
+{
+    uint32_t off;
+    uint8_t *p = mem32_region(a, &off);
+    if (p) {
+        p[off ^ 1] = (uint8_t)v;
+        return;
+    }
+    if (a >= 0xFF000000u && a < 0xFF010000u) {
+        autoconf_z3_write8(a, (uint8_t)v);
+    }
+}
+
+static void AMI_HOT __attribute__((noinline)) write16_hi(uint32_t a, unsigned int v)
+{
+    if (a & 1) {
+        write16_odd(a, v);
+        return;
+    }
+    uint32_t off;
+    uint8_t *p = mem32_region(a, &off);
+    if (p) {
+        wr16(p, off, (uint16_t)v);
+        return;
+    }
+    if (a >= 0xFF000000u && a < 0xFF010000u) {
+        autoconf_z3_write16(a, (uint16_t)v);
+    }
+}
+
+static void AMI_HOT __attribute__((noinline)) write32_hi(uint32_t a, unsigned int v)
+{
+    if (a & 1) {
+        write32_odd(a, v);
+        return;
+    }
+    uint32_t off;
+    uint8_t *p = mem32_region(a, &off);
+    if (p && (a & 0xFFFF) <= 0xFFFC) {
+        wr16(p, off, (uint16_t)(v >> 16));
+        wr16(p, off + 2, (uint16_t)(v & 0xFFFF));
+        return;
+    }
+    write32_split(a, v);
+}
+#endif
 
 /* Each callback: the 68000's access to plain memory inline (off the chip
  * bus, or on it while nothing or only this line's taken slots are in the
@@ -582,6 +738,11 @@ static void AMI_HOT __attribute__((noinline)) write32_split(uint32_t a, unsigned
  */
 unsigned int AMI_HOT m68k_read_memory_8(unsigned int a)
 {
+#ifdef AMI_32BIT
+    if (__builtin_expect(a >= 0x01000000u, 0)) {
+        return read8_hi(a);
+    }
+#endif
     uint32_t b = a >> 16;
     const uint8_t *p = s_m.rmap[b];
     if (!s_m.cpu020) {
@@ -602,6 +763,11 @@ unsigned int AMI_HOT m68k_read_memory_8(unsigned int a)
 
 unsigned int AMI_HOT m68k_read_memory_16(unsigned int a)
 {
+#ifdef AMI_32BIT
+    if (__builtin_expect(a >= 0x01000000u, 0)) {
+        return read16_hi(a);
+    }
+#endif
     uint32_t b = a >> 16;
     const uint8_t *p = s_m.rmap[b];
     if (!s_m.cpu020) {
@@ -626,6 +792,11 @@ unsigned int AMI_HOT m68k_read_memory_16(unsigned int a)
 
 unsigned int AMI_HOT m68k_read_memory_32(unsigned int a)
 {
+#ifdef AMI_32BIT
+    if (__builtin_expect(a >= 0x01000000u, 0)) {
+        return read32_hi(a);
+    }
+#endif
     uint32_t b = a >> 16;
     const uint8_t *p = s_m.rmap[b];
     if (!s_m.cpu020) {
@@ -796,11 +967,18 @@ static inline uint32_t fetch_next(uint32_t a)
     return *w;
 }
 
-unsigned int AMI_HOT m68k_read_immediate_16(unsigned int a)
+static unsigned int AMI_HOT read_imm_16(unsigned int a)
 {
     if (!s_ic.cpu020) {
         return prefetch16(a);
     }
+#ifdef AMI_32BIT
+    if (__builtin_expect(a >= 0x01000000u, 0)) {
+        s_ic.next = 1;
+        s_ic.bank = 0x100;
+        return read16_hi(a);
+    }
+#endif
     if (__builtin_expect(a == s_ic.next, 1)) {
         return fetch_next(a);
     }
@@ -820,18 +998,45 @@ unsigned int AMI_HOT m68k_read_immediate_16(unsigned int a)
     return slow_read16(a);
 }
 
-/* (a long across a 64 KB bank: each word from its own; Darkage's Under
- * Pressure crashed when they both came from the slow path's zeros)
- */
-unsigned int AMI_HOT m68k_read_immediate_32(unsigned int a)
+static unsigned int AMI_HOT read_imm_32(unsigned int a)
 {
     if (!s_ic.cpu020) {
         uint32_t hi = prefetch16(a);
         return hi << 16 | prefetch16((a + 2) & 0xFFFFFF);
     }
-    uint32_t hi = m68k_read_immediate_16(a);
-    return hi << 16 | m68k_read_immediate_16((a + 2) & 0xFFFFFF);
+    uint32_t hi = read_imm_16(a);
+    return hi << 16 | read_imm_16((a + 2) & ami.addr_mask);
 }
+
+#ifdef M68K_FETCH_CALLBACKS
+unsigned int AMI_HOT m68k_fetch_memory_8(unsigned int a)
+{
+    return m68k_read_memory_8(a & ami.addr_mask);
+}
+
+unsigned int AMI_HOT m68k_fetch_memory_16(unsigned int a)
+{
+    return read_imm_16(a & ami.addr_mask);
+}
+
+unsigned int AMI_HOT m68k_fetch_memory_32(unsigned int a)
+{
+    return read_imm_32(a & ami.addr_mask);
+}
+#else
+unsigned int AMI_HOT m68k_read_immediate_16(unsigned int a)
+{
+    return read_imm_16(a);
+}
+
+/* (a long across a 64 KB bank: each word from its own; Darkage's Under
+ * Pressure crashed when they both came from the slow path's zeros)
+ */
+unsigned int AMI_HOT m68k_read_immediate_32(unsigned int a)
+{
+    return read_imm_32(a);
+}
+#endif
 
 #ifdef M68K_HOST_LOOP
 /* The 68EC020's runs of instructions (Musashi's M68K_HOST_LOOP): its quick
@@ -1009,7 +1214,9 @@ int AMI_HOT m68k_host_run(void)
 bool mem_poll_loop(uint32_t pc)
 {
     char text[100];
-    uint32_t b = pc + m68k_disassemble(text, pc, ami.cpu_shift ? M68K_CPU_TYPE_68EC020 : M68K_CPU_TYPE_68000);
+    uint32_t b = pc + m68k_disassemble(text, pc, ami.cpu32 ? M68K_CPU_TYPE_68030
+                                                 : ami.cpu_shift ? M68K_CPU_TYPE_68EC020
+                                                                 : M68K_CPU_TYPE_68000);
     uint16_t op = (uint16_t)m68k_read_disassembler_16(b);
     if ((op & 0xF000) != 0x6000 || (op & 0x0F00) < 0x0200) {
         return false;               /* not a Bcc (BRA and BSR aren't) */
@@ -1019,27 +1226,29 @@ bool mem_poll_loop(uint32_t pc)
         return false;               /* (68020: a 32-bit displacement) */
     }
     uint32_t target = d8 ? b + 2 + d8 : b + 2 + (int16_t)m68k_read_disassembler_16(b + 2);
-    return (target & 0xFFFFFF) == pc;
+    return (target & ami.addr_mask) == pc;
 }
 
+#ifndef M68K_FETCH_CALLBACKS
 /* PC-relative operands: data (the cache holds instructions only). Musashi
  * hands these over without its 24-bit mask (its data path masks inside):
  * an index going round the top read past s_m.rmap (Desert Dream crashed)
  */
 unsigned int m68k_read_pcrelative_8(unsigned int a)
 {
-    return m68k_read_memory_8(a & 0xFFFFFF);
+    return m68k_read_memory_8(a & ami.addr_mask);
 }
 
 unsigned int m68k_read_pcrelative_16(unsigned int a)
 {
-    return m68k_read_memory_16(a & 0xFFFFFF);
+    return m68k_read_memory_16(a & ami.addr_mask);
 }
 
 unsigned int m68k_read_pcrelative_32(unsigned int a)
 {
-    return m68k_read_memory_32(a & 0xFFFFFF);
+    return m68k_read_memory_32(a & ami.addr_mask);
 }
+#endif
 
 #ifndef ESP_PLATFORM
 /* Host: AMI_WATCH=<addr hex>[:<frame>] stops on a CPU write that covers
@@ -1081,6 +1290,12 @@ static void watch_write(uint32_t a, int bytes, uint32_t v)
 void AMI_HOT m68k_write_memory_8(unsigned int a, unsigned int v)
 {
     WATCH_WRITE(a, 1, v);
+#ifdef AMI_32BIT
+    if (__builtin_expect(a >= 0x01000000u, 0)) {
+        write8_hi(a, v);
+        return;
+    }
+#endif
     uint32_t b = a >> 16;
     uint8_t *p = s_m.wmap[b];
     if (!s_m.cpu020) {
@@ -1109,6 +1324,12 @@ void AMI_HOT m68k_write_memory_8(unsigned int a, unsigned int v)
 void AMI_HOT m68k_write_memory_16(unsigned int a, unsigned int v)
 {
     WATCH_WRITE(a, 2, v);
+#ifdef AMI_32BIT
+    if (__builtin_expect(a >= 0x01000000u, 0)) {
+        write16_hi(a, v);
+        return;
+    }
+#endif
     uint32_t b = a >> 16;
     uint8_t *p = s_m.wmap[b];
     if (!s_m.cpu020) {
@@ -1141,6 +1362,12 @@ void AMI_HOT m68k_write_memory_16(unsigned int a, unsigned int v)
 void AMI_HOT m68k_write_memory_32(unsigned int a, unsigned int v)
 {
     WATCH_WRITE(a, 4, v);
+#ifdef AMI_32BIT
+    if (__builtin_expect(a >= 0x01000000u, 0)) {
+        write32_hi(a, v);
+        return;
+    }
+#endif
     uint32_t b = a >> 16;
     uint8_t *p = s_m.wmap[b];
     if (!s_m.cpu020) {
@@ -1178,7 +1405,17 @@ void mem_copy_to(uint32_t a, const uint8_t *src, uint32_t len)
 {
     JIT_WRITTEN(a, a + len);
     for (uint32_t i = 0; i < len; i++, a++) {
-        a &= 0xFFFFFF;
+        a &= ami.addr_mask;
+#ifdef AMI_32BIT
+        if (a >= 0x01000000u) {
+            uint32_t off;
+            uint8_t *p = mem32_region(a, &off);
+            if (p) {
+                p[off ^ 1] = src[i];
+            }
+            continue;
+        }
+#endif
         uint8_t *p = s_m.wmap[a >> 16];
         if (p) {
             p[a ^ 1] = src[i];
@@ -1191,7 +1428,15 @@ void mem_copy_to(uint32_t a, const uint8_t *src, uint32_t len)
 void mem_copy_from(uint8_t *dst, uint32_t a, uint32_t len)
 {
     for (uint32_t i = 0; i < len; i++, a++) {
-        a &= 0xFFFFFF;
+        a &= ami.addr_mask;
+#ifdef AMI_32BIT
+        if (a >= 0x01000000u) {
+            uint32_t off;
+            const uint8_t *p = mem32_region(a, &off);
+            dst[i] = p ? p[off ^ 1] : 0;
+            continue;
+        }
+#endif
         const uint8_t *p = s_m.rmap[a >> 16];
         dst[i] = p ? p[a ^ 1] : (uint8_t)m68k_read_memory_8(a);
     }
@@ -1201,7 +1446,14 @@ void mem_copy_from(uint8_t *dst, uint32_t a, uint32_t len)
 
 uint16_t amiga_peek16(uint32_t a)
 {
-    a &= 0xFFFFFE;
+    a &= ami.addr_mask & ~1u;
+#ifdef AMI_32BIT
+    if (a >= 0x01000000u) {
+        uint32_t off;
+        const uint8_t *p = mem32_region(a, &off);
+        return p ? rd16(p, off) : 0;
+    }
+#endif
     const uint8_t *p = s_m.rmap[a >> 16];
     return p ? rd16(p, a) : 0;
 }
@@ -1222,9 +1474,30 @@ uint8_t amiga_peek8(uint32_t a)
  */
 bool mem_peek(uint32_t a, int size, uint32_t *v, int *until, uint32_t *unstable)
 {
-    a &= 0xFFFFFF;
+    a &= ami.addr_mask;
     *until = NEVER;
     *unstable = 0;
+#ifdef AMI_32BIT
+    if (a >= 0x01000000u) {
+        uint32_t off;
+        const uint8_t *p = mem32_region(a, &off);
+        if (!p) {
+            return false;
+        }
+        if (size == 1) {
+            *v = p[off ^ 1];
+        } else if (a & 1) {
+            return false;
+        } else if (size == 2) {
+            *v = rd16(p, off);
+        } else if ((a & 0xFFFF) <= 0xFFFC) {
+            *v = (uint32_t)rd16(p, off) << 16 | rd16(p, off + 2);
+        } else {
+            return false;
+        }
+        return true;
+    }
+#endif
     const uint8_t *p = s_m.rmap[a >> 16];
     if (p) {
         if (size == 1) {
@@ -1275,7 +1548,18 @@ bool mem_peek(uint32_t a, int size, uint32_t *v, int *until, uint32_t *unstable)
 /* n bytes of RAM at a (chip, slow or fast; not ROM or I/O) */
 static bool ram_range(uint32_t a, uint32_t n)
 {
-    if ((a & 1) || n > 0x1000000 - a) {
+    if ((a & 1) || n == 0 || a + n < a) {
+        return false;
+    }
+#ifdef AMI_32BIT
+    if (ami.cpu32) {
+        if ((ami.mb_fast_size && a >= ami.mb_fast_base && a - ami.mb_fast_base <= ami.mb_fast_size - n) ||
+            (ami.z3_base && a >= ami.z3_base && a - ami.z3_base <= ami.z3_fast_size - n)) {
+            return true;
+        }
+    }
+#endif
+    if (n > 0x1000000u - a) {
         return false;
     }
     return a + n <= ami.chip_size || (ami.slow_size && a >= 0xC00000 && a + n <= 0xC00000 + ami.slow_size) ||
@@ -1332,8 +1616,18 @@ bool amiga_mem_free(amiga_mem_free_t *chip, amiga_mem_free_t *slow, amiga_mem_fr
 
 void amiga_poke8(uint32_t a, uint8_t v)
 {
-    a &= 0xFFFFFF;
+    a &= ami.addr_mask;
     JIT_WRITTEN(a, a + 1);
+#ifdef AMI_32BIT
+    if (a >= 0x01000000u) {
+        uint32_t off;
+        uint8_t *p = mem32_region(a, &off);
+        if (p) {
+            p[off ^ 1] = v;
+        }
+        return;
+    }
+#endif
     uint8_t *p = s_m.wmap[a >> 16];
     if (p) {
         p[a ^ 1] = v;

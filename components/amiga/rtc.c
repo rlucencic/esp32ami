@@ -36,6 +36,12 @@ static struct {
     bool held;
     bool written;                   /* a digit written while held: the time to set */
     bool past_99;                   /* years from 2000 as 100 and more (Kickstart 1.x) */
+#ifdef AMI_32BIT
+    bool rp5c01;                    /* Ricoh RP5C01A (A3000/A4000) instead of MSM6242B */
+    uint8_t mode;                   /* RP5C01A reg 13: bits 1-0 bank, bit 2 alarm, bit 3 timer en */
+    uint8_t alarm[13];              /* RP5C01A Mode 1 regs (reg 10 = 24h, reg 11 = leap year) */
+    uint8_t nvram[2][13];           /* RP5C01A Mode 2 & Mode 3 NVRAM (battmem.resource) */
+#endif
     void (*changed)(int64_t offset);
 } s_rtc;
 
@@ -56,6 +62,11 @@ void rtc_init(int64_t offset, void (*changed)(int64_t offset), bool past_99)
     s_rtc.start = at ? atoll(at) : (int64_t)time(NULL);
 #endif
     s_rtc.cf = CF_24H;
+#ifdef AMI_32BIT
+    s_rtc.rp5c01 = ami.model == AMIGA_A3000;
+    s_rtc.mode = 0x08;              /* timer enabled, Mode 0 */
+    s_rtc.alarm[10] = 0x01;         /* 24-hour mode */
+#endif
     s_rtc.changed = changed;
 }
 
@@ -129,8 +140,147 @@ static void apply(const uint8_t *d)
     }
 }
 
+#ifdef AMI_32BIT
+/* RP5C01A Mode 0 order: S1,S10,MI1,MI10,H1,H10, W, D1,D10,MO1,MO10,Y1,Y10 */
+static void rp5c01_digits(uint8_t *d)
+{
+    time_t t = (time_t)(base() + s_rtc.offset);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    int year = tm.tm_year % 100;
+    bool pm = false;
+    bool h24 = (s_rtc.alarm[10] & 1) != 0;
+    int h = h24 ? tm.tm_hour : hour12(tm.tm_hour, &pm);
+    d[0] = tm.tm_sec % 10;
+    d[1] = tm.tm_sec / 10;
+    d[2] = tm.tm_min % 10;
+    d[3] = tm.tm_min / 10;
+    d[4] = h % 10;
+    d[5] = (h / 10) | (pm ? 2 : 0);
+    d[6] = tm.tm_wday;
+    d[7] = tm.tm_mday % 10;
+    d[8] = tm.tm_mday / 10;
+    d[9] = (tm.tm_mon + 1) % 10;
+    d[10] = (tm.tm_mon + 1) / 10;
+    d[11] = year % 10;
+    d[12] = year / 10;
+}
+
+static void rp5c01_apply(const uint8_t *d)
+{
+    struct tm tm = { 0 };
+    bool h24 = (s_rtc.alarm[10] & 1) != 0;
+    int h = h24 ? (d[5] & 3) * 10 + d[4] : ((d[5] & 1) * 10 + d[4]) % 12 + ((d[5] & 2) ? 12 : 0);
+    int year = d[12] * 10 + d[11];
+    tm.tm_sec = d[1] * 10 + d[0];
+    tm.tm_min = d[3] * 10 + d[2];
+    tm.tm_hour = h;
+    tm.tm_mday = d[8] * 10 + d[7];
+    tm.tm_mon = d[10] * 10 + d[9] - 1;
+    tm.tm_year = year < 78 ? 100 + year : year;
+    tm.tm_isdst = -1;
+    time_t t = mktime(&tm);
+    if (t == (time_t)-1) {
+        return;
+    }
+    int64_t offset = (int64_t)t - base();
+    if (offset != s_rtc.offset) {
+        s_rtc.offset = offset;
+        if (s_rtc.changed) {
+            s_rtc.changed(offset);
+        }
+    }
+}
+
+static uint8_t rp5c01_read(int reg)
+{
+    if (reg == CD) {
+        return s_rtc.mode;
+    }
+    if (reg == CE) {
+        return s_rtc.ce;
+    }
+    if (reg == CF) {
+        return s_rtc.cf;
+    }
+    int bank = s_rtc.mode & 3;
+    if (bank == 0) {
+        uint8_t d[13];
+        if (s_rtc.held) {
+            memcpy(d, s_rtc.digit, sizeof(d));
+        } else {
+            rp5c01_digits(d);
+        }
+        return d[reg];
+    }
+    if (bank == 1) {
+        if (reg == 11) {
+            time_t t = (time_t)(base() + s_rtc.offset);
+            struct tm tm;
+            localtime_r(&t, &tm);
+            return (uint8_t)(tm.tm_year & 3);
+        }
+        return s_rtc.alarm[reg];
+    }
+    return s_rtc.nvram[bank - 2][reg];
+}
+
+static void rp5c01_write(int reg, uint8_t v)
+{
+    v &= 0x0F;
+    if (reg == CD) {
+        bool was_en = (s_rtc.mode & 0x08) != 0;
+        bool now_en = (v & 0x08) != 0;
+        s_rtc.mode = v;
+        if (was_en && !now_en) {
+            rp5c01_digits(s_rtc.digit);
+            s_rtc.held = true;
+            s_rtc.written = false;
+        } else if (!was_en && now_en && s_rtc.held) {
+            s_rtc.held = false;
+            if (s_rtc.written) {
+                rp5c01_apply(s_rtc.digit);
+            }
+        }
+        return;
+    }
+    if (reg == CE) {
+        s_rtc.ce = v;
+        return;
+    }
+    if (reg == CF) {
+        s_rtc.cf = v;
+        return;
+    }
+    int bank = s_rtc.mode & 3;
+    if (bank == 0) {
+        if (reg == 6) {
+            return;                 /* weekday follows date */
+        }
+        if (s_rtc.held) {
+            s_rtc.digit[reg] = v;
+            s_rtc.written = true;
+        } else {
+            uint8_t d[13];
+            rp5c01_digits(d);
+            d[reg] = v;
+            rp5c01_apply(d);
+        }
+    } else if (bank == 1) {
+        s_rtc.alarm[reg] = v;
+    } else {
+        s_rtc.nvram[bank - 2][reg] = v;
+    }
+}
+#endif
+
 uint8_t rtc_read(int reg)
 {
+#ifdef AMI_32BIT
+    if (s_rtc.rp5c01) {
+        return rp5c01_read(reg);
+    }
+#endif
     switch (reg) {
     case CD:
         return s_rtc.cd;                        /* never BUSY */
@@ -152,6 +302,12 @@ uint8_t rtc_read(int reg)
 
 void rtc_write(int reg, uint8_t v)
 {
+#ifdef AMI_32BIT
+    if (s_rtc.rp5c01) {
+        rp5c01_write(reg, v);
+        return;
+    }
+#endif
     v &= 0x0F;
     switch (reg) {
     case CD:

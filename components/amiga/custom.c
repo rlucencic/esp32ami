@@ -367,7 +367,11 @@ void custom_write(uint32_t reg, uint16_t v, int at, bool copper)
         break;
     case 0x09C:                     /* INTREQ: the CIAs' (and Gayle's) lines stay asserted */
         ami.intreq = set_clr(ami.intreq, v, 0x7FFF);
-        if (cia[0].irq || gayle_irq()) {
+        if (cia[0].irq || gayle_irq()
+#ifdef AMI_32BIT
+            || sdmac_irq()
+#endif
+        ) {
             ami.intreq |= INT_PORTS;
         }
         if (cia[1].irq) {

@@ -15,6 +15,7 @@ typedef enum {
     AMIGA_A2000,
     AMIGA_A600,
     AMIGA_A1200,                /* the 68EC020, 2 MB chip RAM, Gayle */
+    AMIGA_A3000,                /* the 68030, ECS, 2 MB chip RAM, Ramsey, SDMAC/WD33C93 */
 } amiga_model_t;
 
 /* The CPU core's handler and cycle tables, copied (see amiga_config_t) */
@@ -63,6 +64,15 @@ typedef struct {
      */
     int64_t rtc_offset;
     void (*rtc_changed)(int64_t offset);
+    /* A3000/A4000 (AMI_32BIT): 32-bit motherboard fast RAM (below $08000000),
+     * Zorro III fast RAM (autoconfig at $FF000000), CPU clock and FPU
+     */
+    uint8_t *mb_fast;           /* 0, 1, 2, 4, 8 or 16 MB, or NULL */
+    uint32_t mb_fast_size;
+    uint8_t *z3_fast;           /* 0 or power-of-two MB (16..128 MB), or NULL */
+    uint32_t z3_fast_size;
+    int cpu_mhz;                /* A3000: 16 or 25 (0: default 25) */
+    int fpu;                    /* A3000: 0 default (68882 at 25 MHz, 68881 at 16), 1 68881, 2 68882 */
 } amiga_config_t;
 
 typedef struct {
@@ -119,8 +129,12 @@ typedef struct {
     uint16_t dmacon, intena, intreq;
     int ipl;                        /* the interrupt level Paula asks for (0: none) */
     uint32_t cop1lc;                /* the copper's list */
-    uint32_t cacr;                  /* the 68EC020's cache control */
+    uint32_t cacr;                  /* the 68EC020/68030's cache control */
     bool led;                       /* the power LED bright (CIA-A PRA bit 1 low): the sound filter on */
+    uint32_t mb_fast_base;          /* motherboard 32-bit fast RAM (0: none) */
+    uint32_t z3_base;               /* Zorro III fast RAM (0: not yet) */
+    uint8_t ramsey_rev;             /* Ramsey version ($0D/$0F; 0: none) */
+    bool sdmac;                     /* A3000 SuperDMAC + WD33C93A SCSI */
 } amiga_chips_t;
 void amiga_get_chips(amiga_chips_t *chips);
 

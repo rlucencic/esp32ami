@@ -94,6 +94,11 @@ hdf_t *hd_image(int n)
  */
 bool gayle_present(void)
 {
+#ifdef AMI_32BIT
+    if (ami.model == AMIGA_A3000) {
+        return false;
+    }
+#endif
     return ami.model == AMIGA_A600 || ami.model == AMIGA_A1200 || (s_drive[0].present && ami_kick_has_ide());
 }
 
@@ -171,6 +176,9 @@ bool amiga_hd_insert(int n, const char *path)
     d->reads = d->writes = 0;
     AMI_LOGI("DH%d: %s, %lu KB, %u/%u/%u%s", n, path, (unsigned long)(d->blocks / 2), d->cylinders, d->heads,
              d->sectors, d->hdf.read_only ? ", read-only" : "");
+#ifdef AMI_32BIT
+    sdmac_disk_changed(n);
+#endif
     return true;
 }
 
@@ -179,6 +187,9 @@ void amiga_hd_eject(int n)
     if (n >= 0 && n < AMIGA_HARD_DISKS && s_drive[n].present) {
         hdf_close(&s_drive[n].hdf);
         memset(&s_drive[n], 0, sizeof(s_drive[n]));
+#ifdef AMI_32BIT
+        sdmac_disk_changed(n);
+#endif
     }
 }
 

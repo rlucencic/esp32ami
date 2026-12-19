@@ -112,12 +112,12 @@ static void bw8(uint32_t off, uint8_t v)
 
 static uint32_t rd32(uint32_t a)
 {
-    return m68k_read_memory_32(a & 0xFFFFFF);
+    return m68k_read_memory_32(a & ami.addr_mask);
 }
 
 static void wr32(uint32_t a, uint32_t v)
 {
-    m68k_write_memory_32(a & 0xFFFFFF, v);
+    m68k_write_memory_32(a & ami.addr_mask, v);
 }
 
 static uint32_t reg(m68k_register_t r)
@@ -148,6 +148,11 @@ static bool serves(int d)
  */
 bool hdboard_wanted(void)
 {
+#ifdef AMI_32BIT
+    if (sdmac_present()) {
+        return false;
+    }
+#endif
     return ami.kick_major >= 34 && (serves(0) || serves(1));
 }
 
@@ -668,7 +673,7 @@ static uint32_t begin_io(void)
 
 bool hdboard_native(void)
 {
-    uint32_t pc = reg(M68K_REG_PC) & 0xFFFFFF, at = pc - 2;
+    uint32_t pc = reg(M68K_REG_PC) & ami.addr_mask, at = pc - 2;
     if (s_base == 0 || at - s_base >= ROM_END) {
         return false;
     }

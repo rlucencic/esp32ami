@@ -75,8 +75,8 @@ void m68k_host_halted(void)
         return;
     }
     ami.halted = true;
-    AMI_LOGW("CPU halted (double bus fault): PC $%06lx, SR $%04x, SSP $%06lx",
-             (unsigned long)(m68k_get_reg(NULL, M68K_REG_PPC) & 0xFFFFFF),
+    AMI_LOGW("CPU halted (double bus fault): PC $%08lx, SR $%04x, SSP $%08lx",
+             (unsigned long)(m68k_get_reg(NULL, M68K_REG_PPC) & ami.addr_mask),
              m68k_get_reg(NULL, M68K_REG_SR), (unsigned long)m68k_get_reg(NULL, M68K_REG_ISP));
 }
 
@@ -94,6 +94,12 @@ static void reset_instruction(void)
     hdboard_reset();
     autoconf_reset();               /* (the boards too: Kickstart configures them again) */
     gayle_reset();
+#ifdef AMI_32BIT
+    if (ami.cpu32) {
+        a3000_reset(false);
+        sdmac_reset();
+    }
+#endif
     mem_update_map();
     custom_reset();
     copper_reset();
@@ -184,9 +190,26 @@ bool amiga_init(const amiga_config_t *config)
     }
     memset(&ami, 0, sizeof(ami));
     ami.model = config->model;
-    ami.ecs = config->ecs || config->model == AMIGA_A1200;
+#ifdef AMI_32BIT
+    ami.cpu32 = config->model == AMIGA_A3000;
+#endif
+    ami.addr_mask = ami.cpu32 ? 0xFFFFFFFFu : 0xFFFFFFu;
+    ami.ecs = config->ecs || config->model == AMIGA_A1200 || ami.cpu32;
     ami.aga = config->model == AMIGA_A1200;
-    ami.cpu_shift = config->model == AMIGA_A1200 ? 1 : 0;
+    ami.cpu_shift = config->model == AMIGA_A1200 ? 1 : ami.cpu32 ? 2 : 0;
+#ifdef AMI_32BIT
+    if (ami.cpu32) {
+        ami.cpu_mhz = config->cpu_mhz == 16 ? 16 : 25;
+        ami.cpu_num = ami.cpu_mhz == 16 ? 9 : 7;
+        ami.cpu_den = ami.cpu_mhz == 16 ? 4 : 2;
+        ami.fpu = config->fpu ? config->fpu : (ami.cpu_mhz == 16 ? 1 : 2);
+        ami.mb_fast = config->mb_fast;
+        ami.mb_fast_size = config->mb_fast ? config->mb_fast_size : 0;
+        ami.mb_fast_base = ami.mb_fast_size ? 0x08000000u - ami.mb_fast_size : 0;
+        ami.z3_fast = config->z3_fast;
+        ami.z3_fast_size = config->z3_fast ? config->z3_fast_size : 0;
+    }
+#endif
     ami.ntsc = config->ntsc;
     ami.chip = config->chip;
     ami.chip_size = config->chip_size;
@@ -216,8 +239,14 @@ bool amiga_init(const amiga_config_t *config)
 
     m68k_init();
     /* (the type before the tables' copies: they take its cycle counts) */
+#ifdef AMI_32BIT
+    m68k_set_cpu_type(ami.cpu32 ? M68K_CPU_TYPE_68030 : ami.cpu_shift ? M68K_CPU_TYPE_68EC020 : M68K_CPU_TYPE_68000);
+    m68k_set_fpu(ami.cpu32 ? ami.fpu : 0);
+    s_dbg_cpus[0].name = ami.cpu32 ? "68030" : ami.cpu_shift ? "68EC020" : "68000";
+#else
     m68k_set_cpu_type(ami.cpu_shift ? M68K_CPU_TYPE_68EC020 : M68K_CPU_TYPE_68000);
     s_dbg_cpus[0].name = ami.cpu_shift ? "68EC020" : "68000";
+#endif
     /* The 68000's memory cycles fall on the chip bus's slots (2 colour
      * clocks): code running from chip RAM takes whole multiples of 4 clocks
      * an instruction (xSysInfo measured 10.3 MHz on Musashi's bare counts)
@@ -254,6 +283,14 @@ void amiga_reset(void)
     if (ami.fast) {
         memset(ami.fast, 0, ami.fast_size);
     }
+#ifdef AMI_32BIT
+    if (ami.mb_fast) {
+        memset(ami.mb_fast, 0, ami.mb_fast_size);
+    }
+    if (ami.z3_fast) {
+        memset(ami.z3_fast, 0, ami.z3_fast_size);
+    }
+#endif
     ami.cycle = 0;
     ami.cpu_rem = 0;
     ami.cpu_running = false;
@@ -272,6 +309,12 @@ void amiga_reset(void)
     hdboard_reset();
     autoconf_reset();
     gayle_reset();
+#ifdef AMI_32BIT
+    if (ami.cpu32) {
+        a3000_reset(true);
+        sdmac_reset();
+    }
+#endif
     mem_update_map();
     cia_reset();
     custom_reset();
@@ -298,6 +341,12 @@ static void warm_reset(void)
     hdboard_reset();
     autoconf_reset();
     gayle_reset();
+#ifdef AMI_32BIT
+    if (ami.cpu32) {
+        a3000_reset(false);
+        sdmac_reset();
+    }
+#endif
     mem_update_map();
     cia_reset();
     custom_reset();
@@ -316,8 +365,16 @@ static void warm_reset(void)
 
 static inline bool on_cpu_bus(uint32_t pc)
 {
-    pc &= 0xFFFFFF;
-    return pc >= 0xF80000 || (ami.fast_base && pc - ami.fast_base < ami.fast_size) ||
+    pc &= ami.addr_mask;
+#ifdef AMI_32BIT
+    if (ami.cpu32) {
+        if ((ami.mb_fast_size && pc - ami.mb_fast_base < ami.mb_fast_size) ||
+            (ami.z3_base && pc - ami.z3_base < ami.z3_fast_size)) {
+            return true;
+        }
+    }
+#endif
+    return (pc >= 0xF80000 && pc < 0x1000000) || (ami.fast_base && pc - ami.fast_base < ami.fast_size) ||
            (ami.ext && pc >= 0xE00000 && pc < 0xE00000 + EXT_ROM_SIZE);
 }
 
@@ -363,6 +420,17 @@ static void run_cpu(int until)
         mem_cacr(m68k_get_reg(NULL, M68K_REG_CACR));
     }
     ami.cpu_running = true;
+#ifdef AMI_32BIT
+    if (ami.cpu32) {
+        int want = ((until - ami.cycle) * ami.cpu_num - ami.cpu_rem + ami.cpu_den - 1) / ami.cpu_den;
+        int ran = m68k_execute(want > 0 ? want : 1);
+        ami.cpu_running = false;
+        int total = ran * ami.cpu_den + ami.cpu_rem;
+        ami.cycle += total / ami.cpu_num;
+        ami.cpu_rem = total % ami.cpu_num;
+        return;
+    }
+#endif
     int used = m68k_execute((until - ami.cycle) << ami.cpu_shift) + ami.cpu_rem;
     ami.cpu_running = false;
     ami.cycle += used >> ami.cpu_shift;
@@ -474,6 +542,11 @@ void amiga_run_frame(void)
         cia_tod_tick(&cia[1]);
         floppy_sync(ami.line_start + 2 * ami_line_cck(ami.line));
         gayle_line();
+#ifdef AMI_32BIT
+        if (ami.cpu32) {
+            sdmac_line();
+        }
+#endif
         input_line();
         audio_line();
     }
@@ -562,4 +635,15 @@ void amiga_get_chips(amiga_chips_t *c)
     c->cacr = ami.cpu_shift ? m68k_get_reg(NULL, M68K_REG_CACR) : 0;
     uint8_t pra = (cia[0].pra & cia[0].ddra) | (uint8_t)~cia[0].ddra;
     c->led = !(pra & 0x02);
+#ifdef AMI_32BIT
+    c->mb_fast_base = ami.mb_fast_base;
+    c->z3_base = ami.z3_base;
+    c->ramsey_rev = a3000_ramsey_rev();
+    c->sdmac = sdmac_present();
+#else
+    c->mb_fast_base = 0;
+    c->z3_base = 0;
+    c->ramsey_rev = 0;
+    c->sdmac = false;
+#endif
 }

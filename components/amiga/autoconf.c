@@ -21,6 +21,7 @@
 #define MANUFACTURER    0x07DB
 #define PRODUCT_FAST    1
 #define PRODUCT_HD      2
+#define PRODUCT_Z3_FAST 3
 
 typedef struct {
     uint8_t rom[16];                /* the configuration, as the OS reads it (before inverting) */
@@ -29,6 +30,23 @@ typedef struct {
 
 static board_t s_boards[3];
 static int s_count, s_current;
+#ifdef AMI_32BIT
+static board_t s_z3_boards[2];
+static int s_z3_count, s_z3_current;
+
+/* Zorro III extended size codes (er_Flags bit 5 set): 16 MB .. 2 GB */
+static uint8_t z3_size_code(uint32_t size)
+{
+    switch (size) {
+    case 0x01000000u: return 0;     /* 16 MB */
+    case 0x02000000u: return 1;     /* 32 MB */
+    case 0x04000000u: return 2;     /* 64 MB */
+    case 0x08000000u: return 3;     /* 128 MB */
+    case 0x10000000u: return 4;     /* 256 MB */
+    default: return 0;
+    }
+}
+#endif
 
 /* er_Type's size bits for a power of two from 64 KB to 8 MB */
 static uint8_t size_code(uint32_t size)
@@ -66,6 +84,20 @@ void autoconf_reset(void)
     b->rom[5] = MANUFACTURER & 0xFF;
     b->rom[10] = HDROM_DIAG >> 8;                               /* er_InitDiagVec */
     b->rom[11] = HDROM_DIAG & 0xFF;
+#ifdef AMI_32BIT
+    memset(s_z3_boards, 0, sizeof(s_z3_boards));
+    s_z3_count = 0;
+    s_z3_current = 0;
+    ami.z3_base = 0;
+    if (ami.cpu32 && ami.z3_fast_size) {
+        board_t *z = &s_z3_boards[s_z3_count++];
+        z->rom[0] = 0x80 | 0x20 | z3_size_code(ami.z3_fast_size);   /* Zorro III, into memory list */
+        z->rom[1] = PRODUCT_Z3_FAST;
+        z->rom[2] = 0x80 | 0x20;                                    /* memory space, extended size */
+        z->rom[4] = MANUFACTURER >> 8;
+        z->rom[5] = MANUFACTURER & 0xFF;
+    }
+#endif
 }
 
 /* The next board there is (the hard disk board only when wanted) */
@@ -133,3 +165,62 @@ void autoconf_write16(uint32_t a, uint16_t v)
 {
     autoconf_write8(a & ~1u, v >> 8);
 }
+
+#ifdef AMI_32BIT
+/* Zorro III AutoConfig ($FF000000): high nibble at +4r, low nibble at +$100+4r */
+uint8_t autoconf_z3_read8(uint32_t a)
+{
+    if (s_z3_current >= s_z3_count || (a & 1)) {
+        return s_z3_current >= s_z3_count ? 0x00 : 0xFF;
+    }
+    uint32_t off = a & 0xFFFF;
+    bool lo = (off & 0x100) != 0;
+    uint32_t reg = off & 0xFF;
+    if (reg >= 0x80) {
+        return 0xFF;
+    }
+    int r = reg >> 2;
+    uint8_t v = r < 16 ? s_z3_boards[s_z3_current].rom[r] : 0;
+    if (r != 0) {
+        v = (uint8_t)~v;
+    }
+    return (uint8_t)((lo ? v << 4 : v) | 0x0F);
+}
+
+uint16_t autoconf_z3_read16(uint32_t a)
+{
+    return (uint16_t)(autoconf_z3_read8(a & ~1u) << 8 | 0xFF);
+}
+
+void autoconf_z3_write8(uint32_t a, uint8_t v)
+{
+    if (s_z3_current >= s_z3_count || (a & 1)) {
+        return;
+    }
+    uint32_t off = a & 0xFFFF;
+    if (off == 0x44) {
+        ami.z3_base = (uint32_t)v << 24;
+        s_z3_current++;
+        mem_update_map();
+    } else if (off == 0x4C) {
+        s_z3_current++;
+    }
+}
+
+void autoconf_z3_write16(uint32_t a, uint16_t v)
+{
+    if (s_z3_current >= s_z3_count) {
+        return;
+    }
+    uint32_t off = a & 0xFFFF;
+    if (off == 0x44) {
+        ami.z3_base = (uint32_t)v << 16;
+        s_z3_current++;
+        mem_update_map();
+    } else if (off == 0x4C) {
+        s_z3_current++;
+    } else {
+        autoconf_z3_write8(a & ~1u, v >> 8);
+    }
+}
+#endif

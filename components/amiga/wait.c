@@ -94,7 +94,7 @@ void wait_reset(void)
 
 static inline uint16_t word_at(uint32_t a)
 {
-    return amiga_peek16(a & 0xFFFFFF);
+    return amiga_peek16(a & ami.addr_mask);
 }
 
 static inline uint32_t long_at(uint32_t a)
@@ -134,16 +134,16 @@ static int decode_ea(opnd_t *o, int mode, int reg, int size, uint32_t e)
         switch (reg) {
         case 0:
             o->kind = O_ABS;
-            o->val = (uint32_t)(int32_t)(int16_t)word_at(e) & 0xFFFFFF;
+            o->val = (uint32_t)(int32_t)(int16_t)word_at(e) & ami.addr_mask;
             return 2;
         case 1:
             o->kind = O_ABS;
-            o->val = long_at(e) & 0xFFFFFF;
+            o->val = long_at(e) & ami.addr_mask;
             return 4;
         case 2:
             o->kind = O_ABS;
             o->reg = 8;             /* (PC-relative: see data_only()) */
-            o->val = (e + (int16_t)word_at(e)) & 0xFFFFFF;
+            o->val = (e + (int16_t)word_at(e)) & ami.addr_mask;
             return 2;
         case 4:
             o->kind = O_IMM;
@@ -187,7 +187,7 @@ static int decode_insn(insn_t *in, uint32_t pc)
             return 0;
         }
         in->op = I_BCC;
-        in->imm = (pc + 2 + (d8 ? d8 : (int16_t)word_at(pc + 2))) & 0xFFFFFF;
+        in->imm = (pc + 2 + (d8 ? d8 : (int16_t)word_at(pc + 2))) & ami.addr_mask;
         return d8 ? 2 : 4;
     }
     if ((op & 0xF100) == 0x7000) {                  /* MOVEQ */
@@ -543,7 +543,7 @@ static bool push(st_t *s, uint32_t v, int size)
         return false;
     }
     s->r[15] -= size;
-    k->addr[k->n] = s->r[15] & 0xFFFFFF;
+    k->addr[k->n] = s->r[15] & ami.addr_mask;
     k->size[k->n] = size;
     k->val[k->n++] = v & size_mask(size);
     return true;
@@ -552,7 +552,7 @@ static bool push(st_t *s, uint32_t v, int size)
 /* A read of size bytes at a: the stack's pushes in this pass, else memory */
 static bool load(st_t *s, uint32_t a, int size, uint32_t *v, uint32_t *u)
 {
-    a &= 0xFFFFFF;
+    a &= ami.addr_mask;
     const stk_t *st = s->stk;
     for (int k = st->n - 1; k >= 0; k--) {
         if (st->addr[k] == a && st->size[k] == size) {
@@ -803,7 +803,7 @@ static bool pass_on(const loop_t *l, st_t *s, int i, const stk_t *pushes)
             for (int k = 0; k < pushes->n; k++) {
                 uint32_t v, u;
                 int until;
-                if (pushes->addr[k] >= (s->r[15] & 0xFFFFFF) &&
+                if (pushes->addr[k] >= (s->r[15] & ami.addr_mask) &&
                     (!mem_peek(pushes->addr[k], pushes->size[k], &v, &until, &u) || v != pushes->val[k])) {
                     return false;   /* (a write above the stack pointer that changes memory) */
                 }
@@ -954,7 +954,7 @@ void wait_frame(void)
 
 int wait_skip(int until, bool *in_loop)
 {
-    uint32_t pc = m68k_get_reg(NULL, M68K_REG_PC) & 0xFFFFFF;
+    uint32_t pc = m68k_get_reg(NULL, M68K_REG_PC) & ami.addr_mask;
     /* (where the last check found the CPU, or no loop yet) */
     bool near = pc - s_w.last_pc + 2 * MAX_WORDS <= 4 * MAX_WORDS;
     s_w.last_pc = pc;
@@ -990,7 +990,7 @@ int wait_skip(int until, bool *in_loop)
  */
 bool wait_poll_loops(uint32_t pc)
 {
-    pc &= 0xFFFFFF;
+    pc &= ami.addr_mask;
     const loop_t *l = find(pc);
     int limit;
     st_t fixed;

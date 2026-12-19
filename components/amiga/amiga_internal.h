@@ -101,8 +101,15 @@ typedef struct {
     amiga_model_t model;
     bool ecs, ntsc;
     bool aga;                       /* the A1200's Alice and Lisa */
+    bool cpu32;                     /* 32-bit CPU and address space (A3000/A4000) */
+    uint32_t addr_mask;             /* 0xFFFFFF (24-bit) or 0xFFFFFFFF (32-bit) */
     int cpu_shift;                  /* the CPU's clocks a time unit: 1 << shift (the A1200's 68EC020: 2) */
     int cpu_rem;                    /* (cpu_shift) its clocks not yet a whole unit */
+#ifdef AMI_32BIT
+    int cpu_num, cpu_den;           /* rational clock ratio to 7.09 MHz (25 MHz: 7/2, 16 MHz: 9/4) */
+    int cpu_mhz;                    /* 16 or 25 (A3000) */
+    int fpu;                        /* 0 none, 1 68881, 2 68882 */
+#endif
 
     /* Memory, each 16-bit word in host order (byte n at index n ^ 1); the
      * 68000's view through 64 KB banks (NULL: the slow path)
@@ -114,6 +121,14 @@ typedef struct {
     uint8_t *fast;
     uint32_t fast_size;
     uint32_t fast_base;             /* where autoconfig put it (0: not yet) */
+#ifdef AMI_32BIT
+    uint8_t *mb_fast;               /* motherboard 32-bit fast RAM (below $08000000) */
+    uint32_t mb_fast_size;
+    uint32_t mb_fast_base;
+    uint8_t *z3_fast;               /* Zorro III fast RAM (autoconfig at $FF000000) */
+    uint32_t z3_fast_size;
+    uint32_t z3_base;
+#endif
     int kick_major, kick_minor;     /* the Kickstart's version */
     uint8_t *rom;
     uint32_t rom_size;
@@ -267,12 +282,37 @@ uint16_t gayle_read16(uint32_t a);
 void gayle_write8(uint32_t a, uint8_t v);
 void gayle_write16(uint32_t a, uint16_t v);
 
-/* autoconf.c: the expansion boards at $E80000 */
+/* autoconf.c: the expansion boards at $E80000 (and Zorro III at $FF000000) */
 void autoconf_reset(void);
 uint8_t autoconf_read8(uint32_t a);
 uint16_t autoconf_read16(uint32_t a);
 void autoconf_write8(uint32_t a, uint8_t v);
 void autoconf_write16(uint32_t a, uint16_t v);
+#ifdef AMI_32BIT
+uint8_t autoconf_z3_read8(uint32_t a);
+uint16_t autoconf_z3_read16(uint32_t a);
+void autoconf_z3_write8(uint32_t a, uint8_t v);
+void autoconf_z3_write16(uint32_t a, uint16_t v);
+
+/* a3000.c: Fat Gary, Ramsey, Buster */
+void a3000_reset(bool cold);
+uint8_t a3000_gary_ramsey_read8(uint32_t a);
+void a3000_gary_ramsey_write8(uint32_t a, uint8_t v);
+uint8_t a3000_ramsey_rev(void);
+
+/* sdmac.c: A3000 SuperDMAC + WD33C93A SCSI */
+bool sdmac_present(void);
+void sdmac_reset(void);
+bool sdmac_irq(void);
+void sdmac_line(void);
+void sdmac_disk_changed(int n);
+uint8_t sdmac_read8(uint32_t a);
+uint16_t sdmac_read16(uint32_t a);
+uint32_t sdmac_read32(uint32_t a);
+void sdmac_write8(uint32_t a, uint8_t v);
+void sdmac_write16(uint32_t a, uint16_t v);
+void sdmac_write32(uint32_t a, uint32_t v);
+#endif
 /* Agnus's DMA in chip RAM (its address lines: chip_mask), a word in host
  * order. Inline: every DMA word (planes, sprites, copper, blitter, sound,
  * disk) comes this way.
@@ -410,8 +450,16 @@ void space_frame(void);                     /* once a frame, from the frame loop
 static inline int ami_now(void)
 {
     extern int m68ki_initial_cycles, m68ki_remaining_cycles;
-    return ami.cycle + (ami.cpu_running ? (m68ki_initial_cycles - m68ki_remaining_cycles + ami.cpu_rem) >> ami.cpu_shift
-                                        : 0);
+    if (!ami.cpu_running) {
+        return ami.cycle;
+    }
+    int used = m68ki_initial_cycles - m68ki_remaining_cycles;
+#ifdef AMI_32BIT
+    if (ami.cpu32) {
+        return ami.cycle + (used * ami.cpu_den + ami.cpu_rem) / ami.cpu_num;
+    }
+#endif
+    return ami.cycle + ((used + ami.cpu_rem) >> ami.cpu_shift);
 }
 
 /* The 68EC020 waits for the chip bus (its clocks): taken from the slice's
