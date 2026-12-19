@@ -74,6 +74,7 @@ typedef struct {
     uint32_t z3_fast_size;
     int cpu_mhz;                /* A3000: 16 or 25 (0: default 25) */
     int fpu;                    /* A3000: 0 default (68882 at 25 MHz, 68881 at 16), 1 68881, 2 68882 */
+    int cpu_type;               /* A4000: 0 68040 (default), 1 68EC030 (A4000/030) */
 } amiga_config_t;
 
 typedef struct {

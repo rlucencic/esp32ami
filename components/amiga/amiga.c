@@ -240,15 +240,17 @@ bool amiga_init(const amiga_config_t *config)
     m68k_init();
     /* (the type before the tables' copies: they take its cycle counts) */
 #ifdef AMI_32BIT
-    m68k_set_cpu_type(ami.model == AMIGA_A4000 ? M68K_CPU_TYPE_68040
-                      : ami.cpu32              ? M68K_CPU_TYPE_68030
-                      : ami.cpu_shift          ? M68K_CPU_TYPE_68EC020
-                                               : M68K_CPU_TYPE_68000);
+    bool is_040 = ami.model == AMIGA_A4000 && config->cpu_type == 0;
+    m68k_set_cpu_type(is_040          ? M68K_CPU_TYPE_68040
+                      : ami.cpu32     ? M68K_CPU_TYPE_68030
+                      : ami.cpu_shift ? M68K_CPU_TYPE_68EC020
+                                      : M68K_CPU_TYPE_68000);
     m68k_set_fpu(ami.model == AMIGA_A3000 ? ami.fpu : 0);
-    s_dbg_cpus[0].name = ami.model == AMIGA_A4000 ? "68040"
-                         : ami.cpu32              ? "68030"
-                         : ami.cpu_shift          ? "68EC020"
-                                                  : "68000";
+    s_dbg_cpus[0].name = is_040                                     ? "68040"
+                         : ami.model == AMIGA_A4000                 ? "68EC030"
+                         : ami.cpu32                                ? "68030"
+                         : ami.cpu_shift                            ? "68EC020"
+                                                                    : "68000";
 #else
     m68k_set_cpu_type(ami.cpu_shift ? M68K_CPU_TYPE_68EC020 : M68K_CPU_TYPE_68000);
     s_dbg_cpus[0].name = ami.cpu_shift ? "68EC020" : "68000";
