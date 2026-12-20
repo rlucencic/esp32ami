@@ -339,6 +339,7 @@ void custom_write(uint32_t reg, uint16_t v, int at, bool copper)
         break;
     case 0x034:                     /* POTGO */
         ami.potgo = v;
+        if (ami.model == AMIGA_CD32) input_pad_load(v);
         break;
     case 0x036:                     /* JOYTEST */
         input_joytest(v);
@@ -368,6 +369,9 @@ void custom_write(uint32_t reg, uint16_t v, int at, bool copper)
     case 0x09C:                     /* INTREQ: the CIAs' (and Gayle's) lines stay asserted */
         ami.intreq = set_clr(ami.intreq, v, 0x7FFF);
         if (cia[0].irq || gayle_irq()
+#ifndef ESP_PLATFORM
+            || cd_irq()
+#endif
 #ifdef AMI_32BIT
             || sdmac_irq()
 #endif

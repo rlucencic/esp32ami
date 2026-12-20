@@ -89,6 +89,10 @@ static int int_ack(int level)
 /* RESET: the CIAs (the ROM overlay comes back), the custom chips */
 static void reset_instruction(void)
 {
+    memset(&ami.akiko, 0, sizeof(ami.akiko));
+#ifndef ESP_PLATFORM
+    cd_reset();
+#endif
     cia_reset();
     ami.ovl = true;
     hdboard_reset();
@@ -194,9 +198,9 @@ bool amiga_init(const amiga_config_t *config)
     ami.cpu32 = config->model == AMIGA_A3000 || config->model == AMIGA_A4000;
 #endif
     ami.addr_mask = ami.cpu32 ? 0xFFFFFFFFu : 0xFFFFFFu;
-    ami.ecs = config->ecs || config->model == AMIGA_A1200 || ami.cpu32;
-    ami.aga = config->model == AMIGA_A1200 || config->model == AMIGA_A4000;
-    ami.cpu_shift = config->model == AMIGA_A1200 ? 1 : ami.cpu32 ? 2 : 0;
+    ami.ecs = config->ecs || (config->model == AMIGA_A1200 || config->model == AMIGA_CD32) || ami.cpu32;
+    ami.aga = (config->model == AMIGA_A1200 || config->model == AMIGA_CD32) || config->model == AMIGA_A4000;
+    ami.cpu_shift = (config->model == AMIGA_A1200 || config->model == AMIGA_CD32) ? 1 : ami.cpu32 ? 2 : 0;
 #ifdef AMI_32BIT
     if (ami.cpu32) {
         ami.cpu_mhz = config->cpu_mhz == 16 ? 16 : 25;
@@ -324,6 +328,10 @@ void amiga_reset(void)
     }
 #endif
     mem_update_map();
+    memset(&ami.akiko, 0, sizeof(ami.akiko));
+#ifndef ESP_PLATFORM
+    cd_reset();
+#endif
     cia_reset();
     custom_reset();
     copper_reset();
@@ -356,6 +364,10 @@ static void warm_reset(void)
     }
 #endif
     mem_update_map();
+    memset(&ami.akiko, 0, sizeof(ami.akiko));
+#ifndef ESP_PLATFORM
+    cd_reset();
+#endif
     cia_reset();
     custom_reset();
     copper_reset();
@@ -383,7 +395,8 @@ static inline bool on_cpu_bus(uint32_t pc)
     }
 #endif
     return (pc >= 0xF80000 && pc < 0x1000000) || (ami.fast_base && pc - ami.fast_base < ami.fast_size) ||
-           (ami.ext && pc >= 0xE00000 && pc < 0xE00000 + EXT_ROM_SIZE);
+           (ami.ext && (ami.model == AMIGA_CDTV ? (pc >= 0xF00000 && pc < 0xF40000) :
+                        (pc >= 0xE00000 && pc < 0xE00000 + EXT_ROM_SIZE)));
 }
 
 static bool s_wait_check;           /* (run_cpu(): look for a wait loop) */
@@ -545,6 +558,9 @@ void amiga_run_frame(void)
         if (ami.stall > 4 * CYCLES_LINE) {
             ami.stall = 4 * CYCLES_LINE;
         }
+#ifndef ESP_PLATFORM
+        if (ami.model == AMIGA_CD32 || ami.model == AMIGA_CDTV) cd_line();
+#endif
         run_line();
         display_line_end();
         cia_tod_tick(&cia[1]);

@@ -277,8 +277,10 @@ void mem_update_map(void)
     for (uint32_t b = 0; ami.fast_base && b < (ami.fast_size >> 16); b++) {
         s_m.rmap[(ami.fast_base >> 16) + b] = s_m.wmap[(ami.fast_base >> 16) + b] = ami.fast + (b << 16);
     }
-    for (uint32_t b = 0; ami.ext && b < (EXT_ROM_SIZE >> 16); b++) {
-        s_m.rmap[0xE0 + b] = ami.ext + (b << 16);
+    unsigned ext_bank = ami.model == AMIGA_CDTV ? 0xF0 : 0xE0;
+    unsigned ext_banks = ami.model == AMIGA_CDTV ? 4 : EXT_ROM_SIZE >> 16;
+    for (uint32_t b = 0; ami.ext && b < ext_banks; b++) {
+        s_m.rmap[ext_bank + b] = ami.ext + (b << 16);
     }
     for (uint32_t b = 0xF8; b < 0x100; b++) {
         s_m.rmap[b] = ami.rom + ((b << 16) & (ami.rom_size - 1));
@@ -322,7 +324,7 @@ static void cia_write8(uint32_t a, uint8_t v)
 /* (slow RAM's banks never get here) */
 static inline bool is_custom(uint32_t a)
 {
-    if (ami.model == AMIGA_A1200 || ami.cpu32) {
+    if (ami.model == AMIGA_A1200 || ami.model == AMIGA_CD32 || ami.cpu32) {
         return a >= 0xDF0000 && a < 0xE00000;
     }
     return (a >= 0xDFF000 && a < 0xE00000) || (a >= 0xC00000 && a < 0xD80000);
@@ -394,8 +396,60 @@ static inline void io_wait(uint32_t a)
     }
 }
 
+/* CD32 Akiko: a group of 32 packed pixels, then eight bitplanes
+ * beginning with plane 0. The leftmost pixel is the high bit. */
+static bool is_akiko(uint32_t a)
+{
+    return ami.model == AMIGA_CD32 && a - 0xB80000u < 0x40;
+}
+
+static uint8_t akiko_read(unsigned reg)
+{
+    static const uint8_t id[] = { 0xC0, 0xCA, 0xCA, 0xFE };
+    if (reg < 4) return id[reg];
+#ifndef ESP_PLATFORM
+    if (reg < 0x38) return cd_read(reg);
+#endif
+    if (reg >= 0x38 && reg < 0x3C) {
+        unsigned first = (reg & 3) * 8;
+        uint8_t v = 0;
+        for (unsigned i = first; i < first + 8; i++) {
+            v = (v << 1) | ((ami.akiko.pixels[i] >> ami.akiko.out) & 1);
+        }
+        if (reg == 0x3B) ami.akiko.out = (ami.akiko.out + 1) & 7;
+        ami.akiko.in = 0;
+        return v;
+    }
+    return 0;
+}
+
+static void akiko_write(unsigned reg, uint8_t v)
+{
+#ifndef ESP_PLATFORM
+    if (reg >= 4 && reg < 0x38) cd_write(reg, v);
+#endif
+    if (reg >= 0x38 && reg < 0x3C) {
+        ami.akiko.pixels[4 * ami.akiko.in + (reg & 3)] = v;
+        if (reg == 0x3B) ami.akiko.in = (ami.akiko.in + 1) & 7;
+        ami.akiko.out = 0;
+    }
+}
+
 static unsigned int slow_read16(uint32_t a)
 {
+    if (is_akiko(a)) {
+        uint8_t hi = akiko_read(a & 63);
+        return (hi << 8) | akiko_read((a + 1) & 63);
+    }
+#ifndef ESP_PLATFORM
+    if (ami.model == AMIGA_CDTV && a - 0xdc8000u < 0x8000) {
+        return (cdtv_sram_read(a) << 8) | cdtv_sram_read(a + 1);
+    }
+    if (ami.model == AMIGA_CDTV && cdtv_base && a - cdtv_base < 256) {
+        uint16_t hi = cdtv_read(a);
+        return (hi << 8) | cdtv_read(a + 1);
+    }
+#endif
     io_wait(a);
     if (is_custom(a)) {
         return custom_read(a & 0x1FE);
@@ -431,6 +485,17 @@ static unsigned int slow_read16(uint32_t a)
 
 static unsigned int slow_read8(uint32_t a)
 {
+    if (is_akiko(a)) {
+        return akiko_read(a & 63);
+    }
+#ifndef ESP_PLATFORM
+    if (ami.model == AMIGA_CDTV && a - 0xdc8000u < 0x8000) {
+        return cdtv_sram_read(a);
+    }
+    if (ami.model == AMIGA_CDTV && cdtv_base && a - cdtv_base < 256) {
+        return cdtv_read(a);
+    }
+#endif
     io_wait(a);
     if (is_custom(a)) {
         uint16_t w = custom_read_addr(a);
@@ -461,6 +526,23 @@ static unsigned int slow_read8(uint32_t a)
 
 static void slow_write16(uint32_t a, uint16_t v)
 {
+    if (is_akiko(a)) {
+        akiko_write(a & 63, v >> 8);
+        akiko_write((a + 1) & 63, v);
+        return;
+    }
+#ifndef ESP_PLATFORM
+    if (ami.model == AMIGA_CDTV && a - 0xdc8000u < 0x8000) {
+        cdtv_sram_write(a, v >> 8);
+        cdtv_sram_write(a + 1, v);
+        return;
+    }
+    if (ami.model == AMIGA_CDTV && cdtv_base && a - cdtv_base < 256) {
+        cdtv_write(a, v >> 8);
+        cdtv_write(a + 1, v);
+        return;
+    }
+#endif
     io_wait(a);
     if (is_custom(a)) {
         custom_write(a & 0x1FE, v, ami_now(), false);
@@ -490,6 +572,20 @@ static void slow_write16(uint32_t a, uint16_t v)
 
 static void slow_write8(uint32_t a, uint8_t v)
 {
+    if (is_akiko(a)) {
+        akiko_write(a & 63, v);
+        return;
+    }
+#ifndef ESP_PLATFORM
+    if (ami.model == AMIGA_CDTV && a - 0xdc8000u < 0x8000) {
+        cdtv_sram_write(a, v);
+        return;
+    }
+    if (ami.model == AMIGA_CDTV && cdtv_base && a - cdtv_base < 256) {
+        cdtv_write(a, v);
+        return;
+    }
+#endif
     io_wait(a);
     if (is_custom(a)) {
         /* the byte on both halves of the bus: a word to the chips */

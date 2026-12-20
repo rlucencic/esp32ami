@@ -348,7 +348,7 @@ lessons learned along the way.
   test disks; AGA's screen modes in Workbench aren't checked yet. High-density floppies (1.76 MB) are read and
   written (Kickstart 3.1).
   No 68010/68020 for the A500/A2000, no accelerator boards, no Zorro III,
-  no CD32/CDTV.
+  no CD32/CDTV on the board. The desktop sdlami build supports both experimentally.
 - The 68000 waits for the chip bus slot by slot (the DMA's even slots
   in each line), but its bus cycles are taken back to back from each
   instruction's start, not where a real 68000 has them: SysInfo and

@@ -247,11 +247,15 @@ static void emit(void)
         l = pole(&au.lp3_l, l, 96);
         r = pole(&au.lp3_r, r, 96);
     }
+    l *= 2;
+    r *= 2;
+#ifndef ESP_PLATFORM
+    /* CD-DA enters after Paula's filters, before the final limiter. */
+    if (ami.model == AMIGA_CD32 || ami.model == AMIGA_CDTV) cd_mix(&l, &r);
+#endif
     if (!au.enabled || !s_ring || s_write - s_read >= RING) {
         return;
     }
-    l *= 2;
-    r *= 2;
     uint32_t i = (s_write % RING) * 2;
     s_ring[i] = (int16_t)(l < -32768 ? -32768 : l > 32767 ? 32767 : l);
     s_ring[i + 1] = (int16_t)(r < -32768 ? -32768 : r > 32767 ? 32767 : r);

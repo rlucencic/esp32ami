@@ -69,6 +69,14 @@ void autoconf_reset(void)
     s_count = 0;
     s_current = 0;
     ami.fast_base = 0;
+#ifndef ESP_PLATFORM
+    if (ami.model == AMIGA_CDTV) {
+        board_t *cd = &s_boards[s_count++];
+        cd->rom[0] = 0xc1;   /* Commodore DMAC, 64 KB, driver in extension ROM */
+        cd->rom[1] = 3;
+        cd->rom[4] = cd->rom[5] = 2;
+    }
+#endif
     if (ami.fast_size) {
         board_t *b = &s_boards[s_count++];
         b->rom[0] = 0xC0 | 0x20 | size_code(ami.fast_size);    /* Zorro II, into the memory list */
@@ -135,6 +143,10 @@ static void configured(const board_t *b, uint32_t base)
         mem_update_map();
     } else if (b->rom[1] == PRODUCT_HD) {
         hdboard_configured(base);
+#ifndef ESP_PLATFORM
+    } else if (ami.model == AMIGA_CDTV && b->rom[1] == 3) {
+        cdtv_base = base;
+#endif
     }
 }
 

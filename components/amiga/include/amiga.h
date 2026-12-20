@@ -17,6 +17,8 @@ typedef enum {
     AMIGA_A1200,                /* the 68EC020, 2 MB chip RAM, Gayle */
     AMIGA_A3000,                /* the 68030, ECS, 2 MB chip RAM, Ramsey, SDMAC/WD33C93 */
     AMIGA_A4000,                /* the 68040, AGA, 2 MB chip RAM, Ramsey, A4000 IDE */
+    AMIGA_CD32,
+    AMIGA_CDTV,
 } amiga_model_t;
 
 /* The CPU core's handler and cycle tables, copied (see amiga_config_t) */
@@ -89,6 +91,26 @@ typedef struct {
 
 /* The memory the picture's records take (amiga_config_t.picture) */
 size_t amiga_picture_size(void);
+
+#ifndef ESP_PLATFORM
+/* Access the backing store while the emulation thread is paused. */
+uint8_t *amiga_console_nv(int model, size_t *size);
+bool amiga_console_dirty(int model);
+void amiga_console_saved(int model);
+
+/* Read-only optical drive. Media survives a machine reset. */
+bool amiga_cd_insert(const char *path);
+void amiga_cd_eject(void);
+const char *amiga_cd_path(void);
+uint32_t amiga_cd_reads(void);
+unsigned amiga_cd_tracks(void);
+unsigned amiga_cd_position(void);
+const char *amiga_cd_state(void);
+bool amiga_cd_play(unsigned track);
+bool amiga_cd_seek(unsigned lba);
+void amiga_cd_pause(bool pause);
+void amiga_cd_stop(void);
+#endif
 
 /* Set up the machine and cold-reset it; false if the Kickstart is unusable */
 bool amiga_init(const amiga_config_t *config);
@@ -216,7 +238,12 @@ void amiga_mouse(int dx, int dy, uint8_t buttons);
 #define AMIGA_JOY_FIRE2     0x20
 
 /* The joystick in port 2 */
-void amiga_joystick(uint8_t bits);
+#define AMIGA_JOY_GREEN     0x040
+#define AMIGA_JOY_YELLOW    0x080
+#define AMIGA_JOY_REVERSE   0x100
+#define AMIGA_JOY_FORWARD   0x200
+#define AMIGA_JOY_PLAY      0x400
+void amiga_joystick(uint16_t bits);
 
 /* ---- Sound: 16-bit stereo for the speaker's task ---- */
 

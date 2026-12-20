@@ -132,6 +132,10 @@ typedef struct {
     int kick_major, kick_minor;     /* the Kickstart's version */
     uint8_t *rom;
     uint32_t rom_size;
+    struct {
+        uint8_t pixels[32];
+        uint8_t in, out;
+    } akiko;
     uint8_t *ext;                   /* the extension ROM at $E00000 (512 KB), or NULL */
     bool ovl;                       /* the ROM over chip RAM (reads) after reset */
 
@@ -313,6 +317,23 @@ void sdmac_write8(uint32_t a, uint8_t v);
 void sdmac_write16(uint32_t a, uint16_t v);
 void sdmac_write32(uint32_t a, uint32_t v);
 #endif
+#ifndef ESP_PLATFORM
+extern uint32_t cdtv_base;
+uint8_t cdtv_read(uint8_t r);
+void cdtv_write(uint8_t r, uint8_t v);
+void nv_reset(void);
+uint8_t nv_read(unsigned reg);
+void nv_write(unsigned reg, uint8_t v);
+uint8_t cdtv_sram_read(unsigned a);
+void cdtv_sram_write(unsigned a, uint8_t v);
+void cd_reset(void);
+void cd_line(void);
+void cd_mix(int32_t *left, int32_t *right);
+uint8_t cd_read(unsigned reg);
+void cd_write(unsigned reg, uint8_t v);
+bool cd_irq(void);
+#endif
+
 /* Agnus's DMA in chip RAM (its address lines: chip_mask), a word in host
  * order. Inline: every DMA word (planes, sprites, copper, blitter, sound,
  * disk) comes this way.
@@ -419,6 +440,8 @@ bool input_reset_wanted(void);      /* Ctrl-Amiga-Amiga */
 uint16_t input_joy0dat(void);
 uint16_t input_joy1dat(void);
 void input_joytest(uint16_t value);
+void input_pad_clock(uint8_t old, uint8_t now);
+void input_pad_load(uint16_t potgo);
 uint8_t input_fire(void);           /* CIA-A PRA bits 7-6 */
 uint16_t input_pot_low(void);       /* POTGOR bits a button pulls low */
 

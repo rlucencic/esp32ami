@@ -36,7 +36,10 @@ static struct {
     /* the mouse and the joystick (other tasks write, the machine reads) */
     volatile uint8_t mx, my;
     volatile uint8_t buttons;       /* bit 0 left, 1 right, 2 middle */
-    volatile uint8_t joy;
+    volatile uint16_t joy;
+    uint16_t latched;
+    unsigned shift;
+    bool serial;
 } s_in;
 
 /* Text being typed: amiga_type() adds at in, input_frame() types from out
@@ -61,6 +64,7 @@ static void put(uint8_t code)
 
 void input_reset(void)
 {
+    s_in.serial = false;
     s_in.tail = s_in.head;
     s_in.waiting = false;
     s_in.wait_lines = 0;
@@ -219,7 +223,7 @@ void input_joytest(uint16_t v)
     s_in.my = (uint8_t)((s_in.my & 3) | ((v >> 8) & 0xFC));
 }
 
-void amiga_joystick(uint8_t bits)
+void amiga_joystick(uint16_t bits)
 {
     s_in.joy = bits;
 }
@@ -262,6 +266,24 @@ uint8_t input_fire(void)
     return v;
 }
 
+/* CD32 pad in port 2. P5 loads the parallel inputs, then CIA-A PA7
+ * clocks them out on P9. Two identification bits follow the seven keys. */
+void input_pad_load(uint16_t potgo)
+{
+    if (ami.model != AMIGA_CD32) return;
+    bool serial = (potgo & 0x3000) == 0x2000;
+    if (serial && !s_in.serial) {
+        s_in.latched = s_in.joy;
+        s_in.shift = 0;
+    }
+    s_in.serial = serial;
+}
+
+void input_pad_clock(uint8_t old, uint8_t now)
+{
+    if (s_in.serial && (old & ~now & 0x80) && s_in.shift < 8) s_in.shift++;
+}
+
 /* POTGO's input pins pulled low: port 1's right (DATLY, bit 10) and middle
  * (DATLX, 8) buttons, port 2's second button (DATRY, 14)
  */
@@ -274,7 +296,13 @@ uint16_t input_pot_low(void)
     if (s_in.buttons & 4) {
         v |= 0x0100;
     }
-    if (s_in.joy & AMIGA_JOY_FIRE2) {
+    if (s_in.serial) {
+        static const uint16_t order[] = {
+            AMIGA_JOY_FIRE2, AMIGA_JOY_FIRE, AMIGA_JOY_YELLOW, AMIGA_JOY_GREEN,
+            AMIGA_JOY_FORWARD, AMIGA_JOY_REVERSE, AMIGA_JOY_PLAY, 0
+        };
+        if (s_in.shift == 8 || (s_in.latched & order[s_in.shift])) v |= 0x4000;
+    } else if (s_in.joy & AMIGA_JOY_FIRE2) {
         v |= 0x4000;
     }
     return v;

@@ -276,7 +276,7 @@ bool cia_peek(cia_t *c, int reg, uint8_t *v, int *until)
 
 void cia_write(cia_t *c, int reg, uint8_t v)
 {
-    bool gayle_overlay = ami.model == AMIGA_A600 || ami.model == AMIGA_A1200;
+    bool gayle_overlay = ami.model == AMIGA_A600 || ami.model == AMIGA_A1200 || ami.model == AMIGA_CD32;
     /* Gayle removes the reset overlay on the first CIA-A write. */
     if (gayle_overlay && c->index == 0 && ami.ovl) {
         ami.ovl = false;
@@ -284,12 +284,14 @@ void cia_write(cia_t *c, int reg, uint8_t v)
     }
     switch (reg) {
     case PRA:
-    case DDRA:
+    case DDRA: {
+        uint8_t old = port_out(c->pra, c->ddra);
         if (reg == PRA) {
             c->pra = v;
         } else {
             c->ddra = v;
         }
+        if (!c->index && ami.model == AMIGA_CD32) input_pad_clock(old, port_out(c->pra, c->ddra));
         if (c->index == 0 && !gayle_overlay) {
             bool ovl = (port_out(c->pra, c->ddra) & 1) != 0;
             if (ovl != ami.ovl) {
@@ -298,6 +300,7 @@ void cia_write(cia_t *c, int reg, uint8_t v)
             }
         }
         break;
+    }
     case PRB:
     case DDRB: {
         uint8_t old = port_out(c->prb, c->ddrb);
