@@ -1,6 +1,7 @@
 /*
  * The battery-backed clock: an OKI MSM6242B at $DC0000 (the A500's trapdoor
- * expansion and the A2000 have one; here every model does), as 1.3's
+ * expansion and the A2000 have one; here every model does, but the A3000
+ * and A4000, which have a Ricoh RP5C01A there: AMI_32BIT builds), as 1.3's
  * SetClock and later Kickstarts' battclock.resource use it.
  *
  * Sixteen 4-bit registers, register n in the low nibble of the bytes at
@@ -197,11 +198,14 @@ static uint8_t rp5c01_read(int reg)
     if (reg == CD) {
         return s_rtc.mode;
     }
-    if (reg == CE) {
-        return s_rtc.ce;
-    }
-    if (reg == CF) {
-        return s_rtc.cf;
+    if (reg == CE || reg == CF) {
+        /* The test and reset registers can only be written: they read 0.
+         * Kickstart's battclock.resource tells the chips apart by register
+         * 15: the MSM6242B's 24-hour bit read there (it was) made it drive
+         * this chip as one, its hold the alarm bank, and the A3000's and
+         * A4000's clock came out as 1 January 2028
+         */
+        return 0;
     }
     int bank = s_rtc.mode & 3;
     if (bank == 0) {
@@ -267,7 +271,13 @@ static void rp5c01_write(int reg, uint8_t v)
             rp5c01_apply(d);
         }
     } else if (bank == 1) {
-        s_rtc.alarm[reg] = v;
+        /* The alarm bank's registers hold only their bits: 0, 1, 9 and 12
+         * none (they read 0). Kickstart's battclock.resource takes the chip
+         * for an RP5C01A when the 5 it writes to register 12 there reads
+         * back 0
+         */
+        static const uint8_t bits[13] = { 0, 0, 0xF, 0x7, 0xF, 0x3, 0x7, 0xF, 0x3, 0, 0x1, 0x3, 0 };
+        s_rtc.alarm[reg] = v & bits[reg];
     } else {
         s_rtc.nvram[bank - 2][reg] = v;
     }

@@ -28,7 +28,8 @@
  * (AMI_LOG's lines with the display's registers),
  * AMI_DEBUG=<port> (serve the debugger, in real time), AMI_MODEL (0 A500, 1
  * A2000, 2 A600), AMI_HD0, AMI_HD1 (HDF images, written: use copies),
- * AMI_NEWHD=<path>:<MB> (a blank hard disk made first), AMI_DF0, AMI_DF1
+ * AMI_NEWHD=<path>:<MB> (a blank hard disk made first), AMI_TAPE (an
+ * AMI_32BIT build's A3000: a SIMH .tap in the SCSI tape drive), AMI_DF0, AMI_DF1
  * (ADF images in the drives: written to!), AMI_INSERT=<frame>:<drive>:<adf>
  * [;...] (later; an empty name ejects), AMI_INPUT=<frame>:m:<dx>:<dy>:<buttons>
  * | <frame>:k:<code hex>:<1|0> | <frame>:j:<bits hex> | <frame>:t:<text>
@@ -72,7 +73,11 @@ static void disassemble(uint32_t pc, int count)
 {
     char buf[100];
     for (int i = 0; i < count; i++) {
+#ifdef AMI_32BIT
+        unsigned int len = m68k_disassemble(buf, pc, M68K_CPU_TYPE_68030);   /* (the A3000's, the A4000's) */
+#else
         unsigned int len = m68k_disassemble(buf, pc, M68K_CPU_TYPE_68000);
+#endif
         printf("  $%06lx  %s\n", (unsigned long)pc, buf);
         pc += len;
     }
@@ -128,10 +133,10 @@ static void stop_here(void)
 void ami_host_watch_hit(uint32_t addr, int bytes, uint32_t value)
 {
     int keep_going = getenv("AMI_WATCHLOG") != NULL;
-    printf("-- write %d bytes %0*x to $%06x at PC $%06x (frame %lu)%s",
+    printf("-- write %d bytes %0*x to $%06x at PC $%08x (frame %lu)%s",
            bytes, bytes <= 1 ? 2 : bytes <= 2 ? 4 : 8, (unsigned)value,
            (unsigned)addr,
-           m68k_get_reg(NULL, M68K_REG_PPC) & 0xFFFFFF,
+           m68k_get_reg(NULL, M68K_REG_PPC),
            (unsigned long)s_frame, keep_going ? "" : ", after:\n");
     if (keep_going) {
         printf(", A7 $%06x\n", m68k_get_reg(NULL, M68K_REG_A7) & 0xFFFFFF);
@@ -501,7 +506,7 @@ static void exception(unsigned int vector)
     if (stop_vector && vector == stop_vector && s_frame >= stop_after) {
         /* Regs only: show_ring() can re-enter here via a faulting disassemble. */
         printf("-- exception %u at PC $%06x (frame %lu), SR %04x\n", vector,
-               m68k_get_reg(NULL, M68K_REG_PPC) & 0xFFFFFF, (unsigned long)s_frame,
+               m68k_get_reg(NULL, M68K_REG_PPC), (unsigned long)s_frame,
                m68k_get_reg(NULL, M68K_REG_SR));
         printf("D0-7:");
         for (int r = M68K_REG_D0; r <= M68K_REG_D7; r++) {
@@ -518,8 +523,21 @@ static void exception(unsigned int vector)
     if (mode == 0 || (mode == 1 && vector >= 24 && vector < 32)) {
         return;
     }
+#ifdef AMI_32BIT
+    {
+        /* (the 32-bit models: their whole PC, and a bus error's address) */
+        extern unsigned int m68ki_aerr_address;
+        printf("-- exception %u at PC $%08x (frame %lu), SR %04x, #%llu", vector, m68k_get_reg(NULL, M68K_REG_PPC),
+               (unsigned long)s_frame, m68k_get_reg(NULL, M68K_REG_SR), (unsigned long long)s_insns);
+        if (vector == 2 || vector == 3) {
+            printf(", address $%08x", m68ki_aerr_address);
+        }
+        printf("\n");
+        return;
+    }
+#endif
     printf("-- exception %u at PC $%06x (frame %lu), SR %04x, #%llu\n", vector,
-           m68k_get_reg(NULL, M68K_REG_PPC) & 0xFFFFFF, (unsigned long)s_frame,
+           m68k_get_reg(NULL, M68K_REG_PPC), (unsigned long)s_frame,
            m68k_get_reg(NULL, M68K_REG_SR), (unsigned long long)s_insns);
 }
 
@@ -707,6 +725,21 @@ int main(int argc, char **argv)
     cfg.slow = cfg.slow_size ? malloc(cfg.slow_size) : NULL;
     cfg.fast_size = (from_rp9 ? rm.fast_kb : env_int("AMI_FAST_KB", 0)) * 1024;
     cfg.fast = cfg.fast_size ? malloc(cfg.fast_size) : NULL;
+#ifdef AMI_32BIT
+    if (cfg.model == AMIGA_A3000 || cfg.model == AMIGA_A4000) {
+        /* (an AMI_32BIT build, as sdlami's) the 32-bit motherboard's fast RAM
+         * (AMI_MBFAST_KB, 4096) instead of the trapdoor's and Zorro II's
+         */
+        free(cfg.fast);
+        cfg.fast = NULL;
+        cfg.fast_size = 0;
+        cfg.mb_fast_size = env_int("AMI_MBFAST_KB", 4096) * 1024;
+        cfg.mb_fast = cfg.mb_fast_size ? malloc(cfg.mb_fast_size) : NULL;
+        cfg.cpu_mhz = 25;
+        cfg.fpu = cfg.model == AMIGA_A3000 ? 2 : 0;
+        cfg.ecs = true;
+    }
+#endif
     struct stat st;
     char kick[600];
     snprintf(kick, sizeof(kick), "%s", argv[1]);
@@ -715,6 +748,8 @@ int main(int argc, char **argv)
         const char *name = k == 120 ? "120" : k == 130 ? "130" : k == 204 ? "204" : k == 205 ? "205-a600"
                            : k == 300                                           ? "300-a1200"
                            : cfg.model == AMIGA_A1200                           ? "310-a1200"
+                           : cfg.model == AMIGA_A3000                           ? "310-a3000"
+                           : cfg.model == AMIGA_A4000                           ? "310-a4000"
                                                                                 : "310-a600";
         snprintf(kick, sizeof(kick), "%s/amiga-os-%s.rom", argv[1], name);
     }
@@ -805,6 +840,12 @@ int main(int argc, char **argv)
         }
     }
 
+#ifdef AMI_32BIT
+    if (getenv("AMI_TAPE") && !amiga_tape_insert(getenv("AMI_TAPE"))) {
+        fprintf(stderr, "AMI_TAPE: can't use %s (the A3000's SCSI only)\n", getenv("AMI_TAPE"));
+        return 1;
+    }
+#endif
     emudbg_host_run("AMI_DEBUG", amiga_run_frame, amiga_screen_hz());
 
     if (getenv("AMI_WAV")) {
@@ -919,13 +960,16 @@ int main(int argc, char **argv)
         unsigned long long fs_rv = 0;
         unsigned long fs_in = 0, fs_tr = 0;
         struct timespec fs_t0;
+#ifdef AMI_JIT
         if (fs) {
             extern uint64_t rvsim_steps;
             extern unsigned long jit_interp_total;
             fs_rv = rvsim_steps, fs_in = jit_interp_total, fs_tr = jit_stats.translations;
             clock_gettime(CLOCK_MONOTONIC, &fs_t0);
         }
+#endif
         amiga_run_frame();
+#ifdef AMI_JIT
         if (fs) {
             extern uint64_t rvsim_steps;
             extern unsigned long jit_interp_total;
@@ -935,6 +979,9 @@ int main(int argc, char **argv)
                    (unsigned long long)(rvsim_steps - fs_rv), jit_interp_total - fs_in, jit_stats.translations - fs_tr,
                    (long)((t1.tv_sec - fs_t0.tv_sec) * 1000000 + (t1.tv_nsec - fs_t0.tv_nsec) / 1000));
         }
+#else
+        (void)fs, (void)fs_rv, (void)fs_in, (void)fs_tr, (void)fs_t0;
+#endif
         wav_drain();
         if (log_every && (s_frame + 1) % log_every == 0) {
             amiga_status_t st;
@@ -1037,6 +1084,7 @@ int main(int argc, char **argv)
                clx_stat[2], clx_stat[3], clx_stat[4], clx_stat[5], clx_stat[6], clx_stat[7], clx_stat[8], clx_stat[9],
                clx_stat[11]);
     }
+#ifdef AMI_JIT
     if (getenv("AMI_JITSTAT")) {
             extern size_t jit_arena_size(size_t *routines);
         size_t routines, arena = jit_arena_size(&routines);
@@ -1160,6 +1208,7 @@ int main(int argc, char **argv)
         extern double jit_t_decode, jit_t_emit;
         printf("jit: %.3f s decoding, %.3f s emitting\n", jit_t_decode, jit_t_emit);
     }
+#endif
     write_ppm(out);
     amiga_floppy_flush();
     if (getenv("AMI_DUMP")) {

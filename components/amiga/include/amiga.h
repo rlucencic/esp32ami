@@ -98,6 +98,17 @@ uint8_t *amiga_console_nv(int model, size_t *size);
 bool amiga_console_dirty(int model);
 void amiga_console_saved(int model);
 
+#ifdef AMI_32BIT
+/* The A3000's tape in the SCSI drive at ID 4, Amix's /dev/rmt/4: a SIMH
+ * .tap image (tools/mktap.py makes one from a tape's files), read only.
+ * It stays over a machine's reset (rewound); false on other models.
+ */
+bool amiga_tape_insert(const char *path);
+void amiga_tape_eject(void);
+const char *amiga_tape_path(void);
+uint32_t amiga_tape_reads(void);
+#endif
+
 /* Read-only optical drive. Media survives a machine reset. */
 bool amiga_cd_insert(const char *path);
 void amiga_cd_eject(void);

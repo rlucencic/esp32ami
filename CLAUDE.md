@@ -138,6 +138,7 @@ images.
 | `tools/extadf.py` | Extended ADFs from ADFs (AmigaDOS or raw tracks) and back; a boot disk that writes a raw track |
 | `tools/agaboot.py` | Boot disks that test AGA: FMODE 2, super-hires colours, 32-pixel sprites, 35 ns positions, CLXCON2, wide sprites' collisions |
 | `tools/wbmodes.py` | An Extras 3.1 copy with ScreenMode prefs (AGA lores, interlace, super-hires) and a lores ILBM: Workbench's modes switched from Execute Command (TODO 12's check) |
+| `tools/mktap.py` | A SIMH .tap tape image from a tape's files (512-byte records, a filemark after each; `.gz` names unpacked): Amix's installation tape for the A3000's SCSI tape drive |
 | `tools/mkinstall.py` | A Workbench floppy that formats DH0: and copies itself onto it (the hard disk test) |
 | `tools/hdrom.py` | Assembles the hard disk board's boot ROM into `components/amiga/hdrom.h` |
 | `tools/collection.py` | Runs a folder of RP9 games on two host builds and compares their pictures (see Testing) |
@@ -469,7 +470,26 @@ images.
   written meanwhile (battclock reads under HOLD: a read across a second
   used to set the clock back a second and write NVS). The host build
   prints each new offset (`clock offset now`). Kickstart 1.x gets years from 2000 as 100 and more
-  (see the lessons). The host build's clock counts frames.
+  (see the lessons). The host build's clock counts frames. The A3000 and
+  A4000 (`AMI_32BIT`, sdlami's) have a Ricoh RP5C01A there instead: since
+  2026-12-22 its registers $E-$F read 0 and its bank 1 (the alarm, the
+  12/24 hour select, the leap year) keeps only each register's bits
+  (battclock wrote them and read garbage back: the A3000 and A4000 showed
+  01-Jan-2028).
+- **The A3000's SCSI** (`sdmac.c`, `AMI_32BIT`): the SuperDMAC and a
+  WD33C93A over esp32emu's `scsi` targets, DH0: and DH1: as IDs 0 and 1,
+  and since 2026-12-22 a tape drive at ID 4 (an Archive Viper 150, the
+  A3070's; Amix's /dev/rmt/4): `amiga_tape_insert()` a SIMH .tap
+  (`tools/mktap.py`), sdlami's CD0: on the A3000, the host harness's
+  `AMI_TAPE`; it stays over a reset, rewound. The drive is on the bus only
+  while a tape is in it (a stock A3000 has none: Kickstart's scsi.device
+  takes memory for each unit it finds, and sdlemu's a3000 smoke test saw
+  the avail figures change). After a Select-and-Transfer's
+  16h an 85h (the target's disconnect) follows unless Control's EDI is set,
+  as WinUAE has it: Kickstart's scsi.device (Control 00) ends a request at
+  the 85h, Amix's driver (Control 8C: DMA, EDI, IDI) reported one as an
+  error ("a3091: 0x85"). The chip's Reset command leaves the targets alone
+  (the bus's RST is another line).
 - **Copper** (`copper.c`): restarted from COP1LC at line 0; MOVE 4 colour
   clocks (8 cycles), WAIT's end found ahead (`wait_until()`: the masks, the
   8-bit vertical compare that wraps after line 255, BFD), a cycle to wake

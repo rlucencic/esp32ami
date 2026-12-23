@@ -2,14 +2,20 @@
  * Amiga 3000 SuperDMAC + Western Digital WD33C93A SCSI controller ($00DD0000).
  *
  * DH0: and DH1: (gayle.c's hd_image(0..1)) are exposed as SCSI IDs 0 and 1
- * through esp32emu's scsi_target_t. Host adapter ID is 7 (default in A3000
+ * through esp32emu's scsi_target_t, a tape drive (amiga_tape_insert(): a
+ * SIMH .tap image, Amix's installation tape) as ID 4 while a tape is in
+ * it, where an A3070 sits and Amix's /dev/rmt/4 looks. Host adapter ID is 7 (default in A3000
  * battmem). Interrupts go to Paula's level 2 (INT_PORTS) when CNTR.INTEN is set.
  */
+#include <stdio.h>
 #include <string.h>
 #include "amiga_internal.h"
 
 #ifdef AMI_32BIT
 #include "scsi.h"
+
+#define SD_IDS          8           /* SCSI IDs 0-7 (7 the adapter's) */
+#define TAPE_ID         4
 
 /* SuperDMAC CNTR bits (at $DD000B) */
 #define CNTR_TCEN       0x0001
@@ -57,6 +63,7 @@ enum {
 
 /* WD33C93A Control bits */
 #define CTL_DMA         0x80
+#define CTL_EDI         0x08        /* Ending Disconnect Interrupt: no 85h after a 16h */
 
 /* WD33C93A Commands */
 #define CMD_RESET               0x00
@@ -110,9 +117,16 @@ static struct {
     uint8_t pending_status;
     bool irq_pending;
 
-    scsi_target_t targets[AMIGA_HARD_DISKS];
+    scsi_target_t targets[SD_IDS];  /* by SCSI ID */
     int target_idx[AMIGA_HARD_DISKS];
 } s_sd;
+
+/* The tape in the drive at ID 4: kept over a machine's reset, as a disk is */
+static struct {
+    FILE *f;
+    uint64_t bytes;
+    char path[512];
+} s_tape;
 
 static bool scsi_disk_read(void *ctx, uint64_t offset, void *buf, uint32_t bytes)
 {
@@ -175,6 +189,79 @@ void sdmac_disk_changed(int n)
     sync_target(n);
 }
 
+static bool tape_read(void *ctx, uint64_t offset, void *buf, uint32_t bytes)
+{
+    (void)ctx;
+    return s_tape.f && fseeko(s_tape.f, (off_t)offset, SEEK_SET) == 0 && fread(buf, 1, bytes, s_tape.f) == bytes;
+}
+
+/* The tape drive at ID 4 (an Archive Viper 150, the A3070's), on the bus
+ * while a tape is in it: a stock A3000 has none, and Kickstart's
+ * scsi.device takes memory for each unit it finds (the a3000 smoke test's
+ * avail figures). Attached afresh, so rewound, at each insert and reset.
+ */
+static void sync_tape(void)
+{
+    scsi_target_t *t = &s_sd.targets[TAPE_ID];
+    scsi_init(t);
+    if (!s_tape.f) {
+        return;
+    }
+    scsi_drive_t drv = {
+        .type = SCSI_TAPE,
+        .vendor = "ARCHIVE ",
+        .product = "VIPER 150  21247",
+        .revision = "-005",
+        .block = 512,
+        .ansi = 1,
+    };
+    scsi_attach(t, &drv);
+    scsi_io_t io = { .read = tape_read, .write = NULL, .ctx = NULL };
+    scsi_medium(t, &io, s_tape.bytes, true);
+}
+
+bool amiga_tape_insert(const char *path)
+{
+    if (!sdmac_present()) {
+        return false;               /* (the A3000's SCSI only) */
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f || fseeko(f, 0, SEEK_END) != 0) {
+        if (f) {
+            fclose(f);
+        }
+        return false;
+    }
+    if (s_tape.f) {
+        fclose(s_tape.f);
+    }
+    s_tape.f = f;
+    s_tape.bytes = (uint64_t)ftello(f);
+    snprintf(s_tape.path, sizeof(s_tape.path), "%s", path);
+    sync_tape();
+    return true;
+}
+
+void amiga_tape_eject(void)
+{
+    if (s_tape.f) {
+        fclose(s_tape.f);
+        s_tape.f = NULL;
+        s_tape.path[0] = 0;
+        sync_tape();
+    }
+}
+
+const char *amiga_tape_path(void)
+{
+    return s_tape.f ? s_tape.path : NULL;
+}
+
+uint32_t amiga_tape_reads(void)
+{
+    return s_sd.targets[TAPE_ID].reads;
+}
+
 bool sdmac_present(void)
 {
     return ami.model == AMIGA_A3000;
@@ -232,7 +319,7 @@ static int wd_phase_code(scsi_phase_t ph)
 
 static scsi_target_t *current_target(void)
 {
-    if (s_sd.target_id < 0 || s_sd.target_id >= AMIGA_HARD_DISKS) {
+    if (s_sd.target_id < 0 || s_sd.target_id >= SD_IDS) {
         return NULL;
     }
     scsi_target_t *t = &s_sd.targets[s_sd.target_id];
@@ -310,7 +397,7 @@ static void wd_finish_sat(scsi_target_t *t)
 static void wd_cmd_select_and_transfer(bool with_atn)
 {
     int id = s_sd.reg[WD_DEST_ID] & 7;
-    if (id >= AMIGA_HARD_DISKS || !scsi_present(&s_sd.targets[id])) {
+    if (id >= SD_IDS || !scsi_present(&s_sd.targets[id])) {
         s_sd.reg[WD_CMD_PHASE] = 0x00;
         wd_raise(0x42);             /* selection timeout */
         return;
@@ -498,12 +585,11 @@ static void wd_exec_cmd(uint8_t cmd)
     s_sd.reg[WD_CMD] = op;
     switch (op) {
     case CMD_RESET:
+        /* (the chip's own reset: the SCSI bus's RST is another line, the
+         * targets keep their state; they took this as a bus reset until
+         * 2026-12-22, and Amix's first read after it got UNIT ATTENTION)
+         */
         wd_release_bus();
-        for (int i = 0; i < AMIGA_HARD_DISKS; i++) {
-            if (scsi_present(&s_sd.targets[i])) {
-                scsi_bus_reset(&s_sd.targets[i]);
-            }
-        }
         wd_raise((s_sd.reg[WD_OWN_ID] & 0x08) ? 0x01 : 0x00);
         break;
     case CMD_ABORT:
@@ -536,7 +622,7 @@ static void wd_exec_cmd(uint8_t cmd)
     case CMD_SEL_ATN:
     case CMD_SEL: {
         int id = s_sd.reg[WD_DEST_ID] & 7;
-        if (id >= AMIGA_HARD_DISKS || !scsi_present(&s_sd.targets[id]) ||
+        if (id >= SD_IDS || !scsi_present(&s_sd.targets[id]) ||
             !scsi_select(&s_sd.targets[id], op == CMD_SEL_ATN)) {
             wd_raise(0x42);
         } else {
@@ -583,8 +669,13 @@ static uint8_t wd_read_reg(void)
                     s_sd.irq_pending = true;
                 }
             }
-        } else if (v == 0x16) {
-            s_sd.pending_status = 0x85;     /* target disconnected, bus free */
+        } else if (v == 0x16 && !(s_sd.reg[WD_CONTROL] & CTL_EDI)) {
+            /* The target's disconnect after a Select-and-Transfer: 85h
+             * follows its 16h unless Control's EDI is set (as WinUAE has
+             * it). Kickstart's scsi.device (EDI clear) ends a request at
+             * the 85h; Amix (EDI set) takes one as an error.
+             */
+            s_sd.pending_status = 0x85;
             s_sd.irq_pending = true;
         }
     }
@@ -619,6 +710,9 @@ void sdmac_reset(void)
     s_sd.target_id = -1;
     for (int i = 0; i < AMIGA_HARD_DISKS; i++) {
         sync_target(i);
+    }
+    if (sdmac_present()) {
+        sync_tape();                /* (the tape stays in its drive) */
     }
 }
 

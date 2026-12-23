@@ -1375,8 +1375,13 @@ static void watch_write(uint32_t a, int bytes, uint32_t v)
     if (!s_watch_addr || ami.frames < s_watch_after) {
         return;
     }
+#ifdef AMI_32BIT
+    uint32_t lo = a;                    /* (the 32-bit models' whole address) */
+    uint32_t hi = lo + (uint32_t)bytes - 1;
+#else
     uint32_t lo = a & 0xFFFFFF;
     uint32_t hi = (lo + (uint32_t)bytes - 1) & 0xFFFFFF;
+#endif
     if (s_watch_addr < lo || s_watch_addr > hi) {
         return;
     }
