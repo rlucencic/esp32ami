@@ -475,7 +475,12 @@ images.
   2026-12-22 its registers $E-$F read 0 and its bank 1 (the alarm, the
   12/24 hour select, the leap year) keeps only each register's bits
   (battclock wrote them and read garbage back: the A3000 and A4000 showed
-  01-Jan-2028).
+  01-Jan-2028). Since 2026-12-23 `amiga_config_t.rtc_before_2000` (the
+  user's request, for Amix; sdlami's Clock year row, the host build's
+  `AMI_BEFORE_2000=1`) shows a year from 2000 as the last one before 2000
+  with its calendar, 28 years back per step (2026 as 1998, 2028 as 1972),
+  the time of day the host's, on both chips; a time written goes forward
+  by as many years (see the lessons).
 - **The A3000's SCSI** (`sdmac.c`, `AMI_32BIT`): the SuperDMAC and a
   WD33C93A over esp32emu's `scsi` targets, DH0: and DH1: as IDs 0 and 1,
   and since 2026-12-22 a tape drive at ID 4 (an Archive Viper 150, the
@@ -690,6 +695,18 @@ the top two bits do nothing, Aerial Racers' race sets them),
   value: with Kickstart 1.x the clock gives 2026 as 12, 6 (126: 48 years
   after 1978), and SetClock SAVE's digits come back right either way.
   Kickstart 2.0+'s battclock reads plain digits (2026 right).
+- **Amix 2.03 takes no year from 2000**: its `/usr/amiga/bin/setclk`
+  (sysinit, at boot) reads `/dev/clock` as seconds since 1970, counts the
+  years up from 70 and runs `date mmddhhmmyy` with the year `%02d`: 2026
+  gave "126" and `date: bad conversion` (date takes two digits as 19yy
+  anyway), so the system kept the root file system's time. With the
+  clock's years before 2000 (`rtc_before_2000`) it gets 1998, the same
+  weekdays. setclk reads the chip in the zone `/etc/clkzone` names, GMT
+  without one, while the Amiga's clock keeps local time: `:CET` there (as
+  `/etc/TIMEZONE`'s TZ) gave the host's hour. `setclk -s` writes the chip
+  back, and code Amix's boot loads into fast RAM ($07C0E1EE) rewrites it in
+  whole minutes when the year is one it takes, so each boot loses up to a
+  minute of the offset; with 2026 it left the clock alone.
 
 - **The right mouse button and POTGO**: input.device and Test Kit drive
   the pot pins as outputs set high ($FF00) and still see the button pull
@@ -1124,7 +1141,8 @@ the top two bits do nothing, Aerial Racers' race sets them),
   mouse moves over 100 spread over frames),
   `AMI_WAV=<file>` (the sound), `AMI_TIME=<seconds since 1970>` (the
   clock's start: runs that must match; else the Mac's time, and games
-  seeded from the clock differ from run to run). macOS's `setjmp` saves the
+  seeded from the clock differ from run to run), `AMI_BEFORE_2000=1` (the
+  clock's years from 2000 shown before 2000: Amix). macOS's `setjmp` saves the
   signal mask: Musashi's two per `m68k_execute()` show up as
   `sigprocmask` in host profiles (not on the ESP32).
 - **The debugger** (`amiga.c`'s `emudbg_machine_t`): the 68000, `where`,

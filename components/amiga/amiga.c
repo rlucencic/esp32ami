@@ -227,7 +227,7 @@ bool amiga_init(const amiga_config_t *config)
     ami.serial = config->serial;
     ami.kick_major = major;
     ami.kick_minor = minor;
-    rtc_init(config->rtc_offset, config->rtc_changed, major < 36);
+    rtc_init(config->rtc_offset, config->rtc_changed, major < 36, config->rtc_before_2000);
 
     /* the working copies, each word in host order (in place too: each
      * word's bytes read before it's written) */

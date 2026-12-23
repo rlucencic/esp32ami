@@ -452,7 +452,7 @@ void audio_dma_changed(void);
 void audio_line(void);
 
 /* rtc.c: the battery-backed clock at $DC0000 (register 0-15) */
-void rtc_init(int64_t offset, void (*changed)(int64_t offset), bool past_99);
+void rtc_init(int64_t offset, void (*changed)(int64_t offset), bool past_99, bool before_2000);
 uint8_t rtc_read(int reg);
 void rtc_write(int reg, uint8_t value);
 

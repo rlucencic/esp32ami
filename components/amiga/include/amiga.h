@@ -67,6 +67,12 @@ typedef struct {
      */
     int64_t rtc_offset;
     void (*rtc_changed)(int64_t offset);
+    /* The clock shows a year from 2000 as the last one before 2000 with its
+     * calendar (2026 as 1998: 28 years back, weekdays and leap years kept),
+     * for systems that take no later year (Amix); a time set goes forward
+     * as much
+     */
+    bool rtc_before_2000;
     /* A3000/A4000 (AMI_32BIT): 32-bit motherboard fast RAM (below $08000000),
      * Zorro III fast RAM (autoconfig at $FF000000), CPU clock and FPU
      */

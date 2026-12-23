@@ -770,6 +770,7 @@ int main(int argc, char **argv)
     }
     cfg.serial = serial;
     cfg.rtc_changed = rtc_changed;
+    cfg.rtc_before_2000 = getenv("AMI_BEFORE_2000") != NULL;   /* the clock's years before 2000 (Amix) */
     amiga_exception_hook = exception;
     if (getenv("AMI_DISKLOG")) {
         amiga_disk_hook = disk_dma;

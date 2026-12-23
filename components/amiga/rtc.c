@@ -19,6 +19,15 @@
  * digits, so 2000 and later came out as 1978: for it, those years are 100
  * plus the year, the tens digit past 9 (2026: 12 and 6), which it counts
  * right (the registers are 4 bits). Later Kickstarts get plain digits.
+ *
+ * Before 2000 (amiga_config_t.rtc_before_2000): years from 2000 come out 28
+ * years back, or 56, to the last year before 2000 with the same calendar
+ * (from 1901 to 2099 every fourth year is a leap year, so 28 years keep
+ * the weekdays): 2026 as 1998, 2028 as 1972. Amix takes no year from 2000:
+ * its setclk counts years up from 70 and gives date(1) "mmddhhmm126", and
+ * date reads two digits as 19yy anyway ("date: bad conversion" at boot).
+ * The time of day stays the host's; a time the Amiga sets goes forward by
+ * the same years.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +46,7 @@ static struct {
     bool held;
     bool written;                   /* a digit written while held: the time to set */
     bool past_99;                   /* years from 2000 as 100 and more (Kickstart 1.x) */
+    bool before_2000;               /* years from 2000 as the last one before with their calendar */
 #ifdef AMI_32BIT
     bool rp5c01;                    /* Ricoh RP5C01A (A3000/A4000) instead of MSM6242B */
     uint8_t mode;                   /* RP5C01A reg 13: bits 1-0 bank, bit 2 alarm, bit 3 timer en */
@@ -48,10 +58,11 @@ static struct {
 
 #define CD_HOLD     0x01
 
-void rtc_init(int64_t offset, void (*changed)(int64_t offset), bool past_99)
+void rtc_init(int64_t offset, void (*changed)(int64_t offset), bool past_99, bool before_2000)
 {
     memset(&s_rtc, 0, sizeof(s_rtc));
     s_rtc.past_99 = past_99;
+    s_rtc.before_2000 = before_2000;
     s_rtc.offset = offset;
 #ifdef ESP_PLATFORM
     s_rtc.start = (int64_t)time(NULL);
@@ -81,6 +92,43 @@ static int64_t base(void)
 #endif
 }
 
+/* With the years before 2000, how many years back a year after 1999
+ * (tm_year: since 1900) shows: 28 for 2000-2027, 56 for 2028-2055 ...
+ */
+static int shift_years(int tm_year)
+{
+    return s_rtc.before_2000 && tm_year >= 100 ? 28 * ((tm_year - 100) / 28 + 1) : 0;
+}
+
+/* The clock's local time, as the chip shows it */
+static void now(struct tm *tm)
+{
+    time_t t = (time_t)(base() + s_rtc.offset);
+    localtime_r(&t, tm);
+    tm->tm_year -= shift_years(tm->tm_year);
+}
+
+/* A year written (the chip's digits, 0-99; Kickstart 1.x's 100 and more)
+ * as tm_year: 1978-2077; with the years before 2000, 1970-1999 taken
+ * forward by as many years as the clock now shows back
+ */
+static int written_year(int year)
+{
+    if (!s_rtc.before_2000) {
+        return year < 78 ? 100 + year : year;
+    }
+    if (year < 70) {
+        return 100 + year;
+    }
+    if (year >= 100) {
+        return year;
+    }
+    time_t t = (time_t)(base() + s_rtc.offset);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    return year + shift_years(tm.tm_year);
+}
+
 static int hour12(int h, bool *pm)
 {
     *pm = h >= 12;
@@ -91,9 +139,8 @@ static int hour12(int h, bool *pm)
 /* The running time as the chip's digits */
 static void digits(uint8_t *d)
 {
-    time_t t = (time_t)(base() + s_rtc.offset);
     struct tm tm;
-    localtime_r(&t, &tm);
+    now(&tm);
     int year = (s_rtc.past_99 && tm.tm_year >= 100 && tm.tm_year < 160) ? tm.tm_year : tm.tm_year % 100;
     bool pm = false;
     int h = (s_rtc.cf & CF_24H) ? tm.tm_hour : hour12(tm.tm_hour, &pm);
@@ -126,7 +173,7 @@ static void apply(const uint8_t *d)
     tm.tm_hour = h;
     tm.tm_mday = d[D10] * 10 + d[D1];
     tm.tm_mon = d[MO10] * 10 + d[MO1] - 1;
-    tm.tm_year = year < 78 ? 100 + year : year;     /* 1978-2077 (100+: 2000 on) */
+    tm.tm_year = written_year(year);
     tm.tm_isdst = -1;
     time_t t = mktime(&tm);
     if (t == (time_t)-1) {
@@ -145,9 +192,8 @@ static void apply(const uint8_t *d)
 /* RP5C01A Mode 0 order: S1,S10,MI1,MI10,H1,H10, W, D1,D10,MO1,MO10,Y1,Y10 */
 static void rp5c01_digits(uint8_t *d)
 {
-    time_t t = (time_t)(base() + s_rtc.offset);
     struct tm tm;
-    localtime_r(&t, &tm);
+    now(&tm);
     int year = tm.tm_year % 100;
     bool pm = false;
     bool h24 = (s_rtc.alarm[10] & 1) != 0;
@@ -178,7 +224,7 @@ static void rp5c01_apply(const uint8_t *d)
     tm.tm_hour = h;
     tm.tm_mday = d[8] * 10 + d[7];
     tm.tm_mon = d[10] * 10 + d[9] - 1;
-    tm.tm_year = year < 78 ? 100 + year : year;
+    tm.tm_year = written_year(year);
     tm.tm_isdst = -1;
     time_t t = mktime(&tm);
     if (t == (time_t)-1) {
@@ -219,9 +265,8 @@ static uint8_t rp5c01_read(int reg)
     }
     if (bank == 1) {
         if (reg == 11) {
-            time_t t = (time_t)(base() + s_rtc.offset);
             struct tm tm;
-            localtime_r(&t, &tm);
+            now(&tm);
             return (uint8_t)(tm.tm_year & 3);
         }
         return s_rtc.alarm[reg];
