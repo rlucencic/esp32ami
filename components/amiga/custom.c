@@ -232,6 +232,39 @@ uint16_t custom_read_addr(uint32_t a)
     return v;
 }
 
+/* Serial RX ring buffer for Paula SERDATR ($018) + INT_RBF */
+#define SER_QUEUE 256
+static struct {
+    uint8_t rx[SER_QUEUE];
+    volatile uint32_t head, tail;
+    uint8_t last;
+    bool have;
+} s_ser;
+
+bool amiga_serial_receive(uint8_t byte)
+{
+    uint32_t head = s_ser.head, tail = __atomic_load_n(&s_ser.tail, __ATOMIC_ACQUIRE);
+    if (head - tail >= SER_QUEUE) {
+        return false;
+    }
+    s_ser.rx[head % SER_QUEUE] = byte;
+    __atomic_store_n(&s_ser.head, head + 1, __ATOMIC_RELEASE);
+    ami_set_intreq(INT_RBF);
+    return true;
+}
+
+static uint16_t serdatr_read(void)
+{
+    uint32_t tail = s_ser.tail, head = __atomic_load_n(&s_ser.head, __ATOMIC_ACQUIRE);
+    if (tail != head) {
+        s_ser.last = s_ser.rx[tail % SER_QUEUE];
+        __atomic_store_n(&s_ser.tail, tail + 1, __ATOMIC_RELEASE);
+        s_ser.have = true;
+        return (uint16_t)(0x4000 | 0x3000 | 0x0800 | 0x0100 | s_ser.last);
+    }
+    return (uint16_t)(0x3000 | 0x0800 | (s_ser.have ? (0x0100 | s_ser.last) : 0));
+}
+
 static uint16_t read_reg(uint32_t reg)
 {
     int line, h;
@@ -266,8 +299,8 @@ static uint16_t read_reg(uint32_t reg)
         }
         return v & ~input_pot_low();
     }
-    case 0x018:                     /* SERDATR: transmitter empty, line idle */
-        return 0x3000 | 0x0800;
+    case 0x018:                     /* SERDATR */
+        return serdatr_read();
     case 0x01A:                     /* DSKBYTR */
         return floppy_dskbytr();
     case 0x01C:                     /* INTENAR */

@@ -365,3 +365,6 @@ void amiga_floppy_seed(uint32_t seed);
  * isn't one (size, checksum)
  */
 bool amiga_kickstart_version(const uint8_t *image, uint32_t size, int *major, int *minor);
+
+/* Queue a received byte for Paula's serial port (SERDATR + INT_RBF) */
+bool amiga_serial_receive(uint8_t byte);
