@@ -890,6 +890,245 @@ static bool take(int drive, const char *file, bool ro)
     return true;
 }
 
+static uint32_t ipf_be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+typedef struct {
+    uint8_t *dst;
+    uint32_t cap_bits;
+    uint32_t bits;
+    uint8_t prev_bit;
+} ipf_bits_t;
+
+static void ipf_put_bit(ipf_bits_t *b, uint8_t bit)
+{
+    if (b->bits >= b->cap_bits) {
+        return;
+    }
+    if (bit & 1) {
+        b->dst[b->bits >> 3] |= (uint8_t)(0x80u >> (b->bits & 7));
+    }
+    b->prev_bit = bit & 1;
+    b->bits++;
+}
+
+static void ipf_put_raw_bits(ipf_bits_t *b, const uint8_t *src, uint32_t nbits)
+{
+    for (uint32_t i = 0; i < nbits && b->bits < b->cap_bits; i++) {
+        uint8_t bit = (src[i >> 3] >> (7 - (i & 7))) & 1;
+        ipf_put_bit(b, bit);
+    }
+}
+
+static void ipf_put_mfm_data_bits(ipf_bits_t *b, const uint8_t *src, uint32_t nbits)
+{
+    for (uint32_t i = 0; i < nbits && b->bits + 2 <= b->cap_bits; i++) {
+        uint8_t d = (src[i >> 3] >> (7 - (i & 7))) & 1;
+        uint8_t clk = (uint8_t)(!(b->prev_bit | d));
+        ipf_put_bit(b, clk);
+        ipf_put_bit(b, d);
+    }
+}
+
+static void ipf_put_gap_bits(ipf_bits_t *b, uint32_t nbits, uint32_t gap_val)
+{
+    for (uint32_t i = 0; i < nbits && b->bits < b->cap_bits; i++) {
+        uint8_t bit = (uint8_t)((gap_val >> (31 - (i & 31))) & 1);
+        ipf_put_bit(b, bit);
+    }
+}
+
+/* Decode an IPF (SPS/CAPS) floppy image into an in-memory UAE-1ADF raw MFM buffer */
+static bool load_ipf(int drive, const uint8_t *raw, size_t size, const char *path)
+{
+    if (size < 12 || memcmp(raw, "CAPS", 4) != 0) {
+        return false;
+    }
+    typedef struct {
+        bool present;
+        uint32_t data_key, block_count, track_bits;
+    } ipf_imge_t;
+    typedef struct {
+        uint32_t data_key, data_len;
+        const uint8_t *payload;
+    } ipf_data_t;
+    ipf_imge_t imge[EXT_TRACKS];
+    memset(imge, 0, sizeof(imge));
+    ipf_data_t *datas = calloc(EXT_TRACKS * 2, sizeof(*datas));
+    if (!datas) {
+        return false;
+    }
+    int ndatas = 0;
+    uint32_t encoder = 2;
+    int max_trk = 159;
+
+    size_t pos = 0;
+    while (pos + 12 <= size) {
+        uint32_t clen = ipf_be32(raw + pos + 4);
+        if (clen < 12 || pos + clen > size) {
+            break;
+        }
+        const uint8_t *c = raw + pos;
+        if (memcmp(c, "INFO", 4) == 0 && clen >= 40) {
+            encoder = ipf_be32(c + 16);
+            uint32_t mc = ipf_be32(c + 28);
+            uint32_t mh = ipf_be32(c + 36);
+            int t = (int)((mc + 1) * (mh + 1)) - 1;
+            if (t >= 0 && t < EXT_TRACKS) {
+                max_trk = t;
+            }
+        } else if (memcmp(c, "IMGE", 4) == 0 && clen >= 68) {
+            uint32_t cyl = ipf_be32(c + 12);
+            uint32_t head = ipf_be32(c + 16);
+            int idx = (int)(cyl * 2 + head);
+            if (idx >= 0 && idx < EXT_TRACKS) {
+                imge[idx].present = true;
+                imge[idx].track_bits = ipf_be32(c + 48);
+                imge[idx].block_count = ipf_be32(c + 52);
+                imge[idx].data_key = ipf_be32(c + 64);
+                if (idx > max_trk) {
+                    max_trk = idx;
+                }
+            }
+        } else if (memcmp(c, "DATA", 4) == 0 && clen >= 28 && ndatas < EXT_TRACKS * 2) {
+            uint32_t dlen = ipf_be32(c + 12);
+            uint32_t dkey = ipf_be32(c + 24);
+            if (pos + clen + dlen <= size) {
+                datas[ndatas].data_key = dkey;
+                datas[ndatas].data_len = dlen;
+                datas[ndatas].payload = raw + pos + clen;
+                ndatas++;
+            }
+            pos += dlen;
+        }
+        pos += clen;
+    }
+
+    int ntracks = max_trk + 1;
+    if (ntracks > EXT_TRACKS) {
+        ntracks = EXT_TRACKS;
+    }
+    if (!buffers(drive, EXT_MAX)) {
+        free(datas);
+        return false;
+    }
+    drive_t *d = &s_drive[drive];
+    uint8_t *out = d->data;
+    memset(out, 0, 12 + (size_t)ntracks * 12);
+    memcpy(out, "UAE-1ADF", 8);
+    out[10] = (uint8_t)(ntracks >> 8);
+    out[11] = (uint8_t)(ntracks & 0xFF);
+
+    uint32_t woff = 12u + (uint32_t)ntracks * 12u;
+    int decoded = 0;
+    uint8_t *tbuf = malloc(MFM_MAX * 2);
+    if (!tbuf) {
+        free(datas);
+        d->data = NULL;
+        return false;
+    }
+
+    for (int t = 0; t < ntracks; t++) {
+        uint8_t *hdr = out + 12 + t * 12;
+        if (!imge[t].present) {
+            continue;
+        }
+        const ipf_data_t *dt = NULL;
+        for (int k = 0; k < ndatas; k++) {
+            if (datas[k].data_key == imge[t].data_key) {
+                dt = &datas[k];
+                break;
+            }
+        }
+        if (!dt || dt->data_len == 0) {
+            continue;
+        }
+        memset(tbuf, 0, MFM_MAX * 2);
+        ipf_bits_t bs = { .dst = tbuf, .cap_bits = (uint32_t)MFM_MAX * 16u };
+
+        if (encoder == 1) {             /* CAPS: raw MFM payload */
+            uint32_t nbits = imge[t].track_bits ? imge[t].track_bits : dt->data_len * 8u;
+            if (nbits > dt->data_len * 8u) {
+                nbits = dt->data_len * 8u;
+            }
+            ipf_put_raw_bits(&bs, dt->payload, nbits);
+        } else {                        /* SPS: block descriptors + data chunks */
+            uint32_t bc = imge[t].block_count;
+            for (uint32_t bi = 0; bi < bc && (bi + 1) * 32u <= dt->data_len; bi++) {
+                const uint8_t *bd = dt->payload + bi * 32u;
+                uint32_t gap_bits = ipf_be32(bd + 4);
+                uint32_t bflags = ipf_be32(bd + 20);
+                uint32_t gap_def = ipf_be32(bd + 24);
+                uint32_t doff = ipf_be32(bd + 28);
+                bool bit_cnt = (bflags & 4) != 0;
+                bool encode_data = (bflags & 2) != 0;
+                uint32_t p = doff;
+                while (p < dt->data_len) {
+                    uint8_t ch = dt->payload[p++];
+                    uint8_t ctype = ch & 0x1F;
+                    uint8_t csize = ch >> 5;
+                    if (ctype == 0) {
+                        break;
+                    }
+                    if (csize > 4 || p + csize > dt->data_len) {
+                        break;
+                    }
+                    uint32_t cnt = 0;
+                    for (uint8_t j = 0; j < csize; j++) {
+                        cnt = (cnt << 8) | dt->payload[p++];
+                    }
+                    uint32_t bits = bit_cnt ? cnt : cnt * 8u;
+                    uint32_t bytes = (bits + 7) / 8;
+                    if (ctype == 1 || ctype == 4) {         /* SYNC / RAW MFM */
+                        if (p + bytes > dt->data_len) break;
+                        ipf_put_raw_bits(&bs, dt->payload + p, bits);
+                        p += bytes;
+                    } else if (ctype == 2) {                /* DATA */
+                        if (p + bytes > dt->data_len) break;
+                        if (encode_data) {
+                            ipf_put_mfm_data_bits(&bs, dt->payload + p, bits);
+                        } else {
+                            ipf_put_raw_bits(&bs, dt->payload + p, bits);
+                        }
+                        p += bytes;
+                    } else if (ctype == 3 || ctype == 5) {  /* GAP / FUZZY */
+                        ipf_put_gap_bits(&bs, bits, gap_def ? gap_def : 0xAAAAAAAAu);
+                    } else {
+                        break;
+                    }
+                }
+                if (gap_bits > 0) {
+                    ipf_put_gap_bits(&bs, gap_bits, gap_def ? gap_def : 0xAAAAAAAAu);
+                }
+            }
+        }
+        uint32_t nbytes = ((bs.bits + 15) / 16) * 2u;
+        if (nbytes > 0 && woff + nbytes <= EXT_MAX) {
+            memcpy(out + woff, tbuf, nbytes);
+            hdr[2] = 0; hdr[3] = 1;     /* raw MFM */
+            hdr[4] = (uint8_t)(nbytes >> 24); hdr[5] = (uint8_t)(nbytes >> 16);
+            hdr[6] = (uint8_t)(nbytes >> 8);  hdr[7] = (uint8_t)nbytes;
+            uint32_t tbits = nbytes * 8u;
+            hdr[8] = (uint8_t)(tbits >> 24);  hdr[9] = (uint8_t)(tbits >> 16);
+            hdr[10] = (uint8_t)(tbits >> 8);  hdr[11] = (uint8_t)tbits;
+            woff += nbytes;
+            decoded++;
+        }
+    }
+
+    free(tbuf);
+    free(datas);
+    if (decoded == 0) {
+        d->data = NULL;
+        return false;
+    }
+    d->size = woff;
+    AMI_LOGI("DF%d: %s (IPF, %d tracks, read-only)", drive, path, decoded);
+    return take(drive, path, true);
+}
+
 static bool load_file(int drive, const char *path)
 {
     drive_t *d = &s_drive[drive];
@@ -904,6 +1143,19 @@ static bool load_file(int drive, const char *path)
     }
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t magic[4] = {0};
+    if (size >= 12 && size <= 4 * 1024 * 1024 && fread(magic, 1, 4, f) == 4 && memcmp(magic, "CAPS", 4) == 0) {
+        fseek(f, 0, SEEK_SET);
+        uint8_t *raw = malloc((size_t)size);
+        bool ok = raw && fread(raw, 1, (size_t)size, f) == (size_t)size;
+        fclose(f);
+        if (ok) {
+            ok = load_ipf(drive, raw, (size_t)size, path);
+        }
+        free(raw);
+        return ok;
+    }
     fseek(f, 0, SEEK_SET);
     if (size != ADF_SIZE && (size < 12 || size > EXT_MAX)) {
         AMI_LOGW("DF%d: %s: %ld bytes is not an ADF", drive, path, size);
