@@ -102,6 +102,7 @@ static void reset_instruction(void)
     if (ami.cpu32) {
         a3000_reset(false);
         sdmac_reset();
+        rtg_reset();
     }
 #endif
     mem_update_map();
@@ -212,6 +213,7 @@ bool amiga_init(const amiga_config_t *config)
         ami.mb_fast_base = ami.mb_fast_size ? 0x08000000u - ami.mb_fast_size : 0;
         ami.z3_fast = config->z3_fast;
         ami.z3_fast_size = config->z3_fast ? config->z3_fast_size : 0;
+        ami.rtg_vram = config->rtg_vram;
     }
 #endif
     ami.ntsc = config->ntsc;
@@ -325,6 +327,7 @@ void amiga_reset(void)
     if (ami.cpu32) {
         a3000_reset(true);
         sdmac_reset();
+        rtg_reset();
     }
 #endif
     mem_update_map();
@@ -361,6 +364,7 @@ static void warm_reset(void)
     if (ami.cpu32) {
         a3000_reset(false);
         sdmac_reset();
+        rtg_reset();
     }
 #endif
     mem_update_map();
@@ -550,6 +554,11 @@ void amiga_run_frame(void)
             ami.intreq |= INT_VERTB;
             s_vertb_at = VERTB_DELAY;
             cia_tod_tick(&cia[0]);
+#ifdef AMI_32BIT
+            if (ami.cpu32) {
+                rtg_vblank();
+            }
+#endif
         }
         bus_line_start();
         display_line_start();
@@ -617,12 +626,49 @@ void amiga_run_frame(void)
 
 int amiga_screen_hz(void)
 {
+#ifdef AMI_32BIT
+    if (rtg_active()) {
+        return 60;
+    }
+#endif
     return ami_ntsc_beam() ? 60 : 50;
 }
 
 int amiga_screen_height(void)
 {
+#ifdef AMI_32BIT
+    if (rtg_active()) {
+        return rtg_height();
+    }
+#endif
     return ami_ntsc_beam() ? AMIGA_SCREEN_LINES_NTSC * 2 : AMIGA_SCREEN_HEIGHT;
+}
+
+bool amiga_rtg_active(void)
+{
+#ifdef AMI_32BIT
+    return rtg_active();
+#else
+    return false;
+#endif
+}
+
+bool amiga_rtg_mode(int *width, int *height, int *bpp)
+{
+#ifdef AMI_32BIT
+    if (!rtg_active()) {
+        return false;
+    }
+    if (width) *width = rtg_width();
+    if (height) *height = rtg_height();
+    if (bpp) *bpp = rtg_bpp();
+    return true;
+#else
+    (void)width;
+    (void)height;
+    (void)bpp;
+    return false;
+#endif
 }
 
 void amiga_get_status(amiga_status_t *st)
@@ -665,11 +711,17 @@ void amiga_get_chips(amiga_chips_t *c)
     c->ramsey_rev = a3000_ramsey_rev();
     c->sdmac = sdmac_present();
     c->a4000_ide = ami.model == AMIGA_A4000;
+    c->rtg_vram_base = ami.rtg_vram_base;
+    c->rtg_reg_base = ami.rtg_reg_base;
+    c->rtg_active = rtg_active();
 #else
     c->mb_fast_base = 0;
     c->z3_base = 0;
     c->ramsey_rev = 0;
     c->sdmac = false;
     c->a4000_ide = false;
+    c->rtg_vram_base = 0;
+    c->rtg_reg_base = 0;
+    c->rtg_active = false;
 #endif
 }

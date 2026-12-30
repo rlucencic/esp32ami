@@ -748,6 +748,12 @@ static unsigned int AMI_HOT __attribute__((noinline)) read8_hi(uint32_t a)
     if (p) {
         return p[off ^ 1];
     }
+    if (ami.rtg_vram_base && a - ami.rtg_vram_base < 0x01000000u) {
+        return rtg_vram_read8(a - ami.rtg_vram_base);
+    }
+    if (ami.rtg_reg_base && a - ami.rtg_reg_base < 0x00010000u) {
+        return rtg_reg_read8(a - ami.rtg_reg_base);
+    }
     if (a >= 0xFF000000u && a < 0xFF010000u) {
         return autoconf_z3_read8(a);
     }
@@ -763,6 +769,13 @@ static unsigned int AMI_HOT __attribute__((noinline)) read16_hi(uint32_t a)
     const uint8_t *p = mem32_region(a, &off);
     if (p) {
         return rd16(p, off);
+    }
+    if (ami.rtg_vram_base && a - ami.rtg_vram_base < 0x01000000u) {
+        return rtg_vram_read16(a - ami.rtg_vram_base);
+    }
+    if (ami.rtg_reg_base && a - ami.rtg_reg_base < 0x00010000u) {
+        uint32_t ro = a - ami.rtg_reg_base;
+        return ((unsigned int)rtg_reg_read8(ro) << 8) | rtg_reg_read8(ro + 1u);
     }
     if (a >= 0xFF000000u && a < 0xFF010000u) {
         return autoconf_z3_read16(a);
@@ -780,6 +793,9 @@ static unsigned int AMI_HOT __attribute__((noinline)) read32_hi(uint32_t a)
     if (p && (a & 0xFFFF) <= 0xFFFC) {
         return ((uint32_t)rd16(p, off) << 16) | rd16(p, off + 2);
     }
+    if (ami.rtg_vram_base && a - ami.rtg_vram_base < 0x01000000u) {
+        return rtg_vram_read32(a - ami.rtg_vram_base);
+    }
     return read32_split(a);
 }
 
@@ -789,6 +805,14 @@ static void AMI_HOT __attribute__((noinline)) write8_hi(uint32_t a, unsigned int
     uint8_t *p = mem32_region(a, &off);
     if (p) {
         p[off ^ 1] = (uint8_t)v;
+        return;
+    }
+    if (ami.rtg_vram_base && a - ami.rtg_vram_base < 0x01000000u) {
+        rtg_vram_write8(a - ami.rtg_vram_base, (uint8_t)v);
+        return;
+    }
+    if (ami.rtg_reg_base && a - ami.rtg_reg_base < 0x00010000u) {
+        rtg_reg_write8(a - ami.rtg_reg_base, (uint8_t)v);
         return;
     }
     if (a >= 0xFF000000u && a < 0xFF010000u) {
@@ -808,6 +832,16 @@ static void AMI_HOT __attribute__((noinline)) write16_hi(uint32_t a, unsigned in
         wr16(p, off, (uint16_t)v);
         return;
     }
+    if (ami.rtg_vram_base && a - ami.rtg_vram_base < 0x01000000u) {
+        rtg_vram_write16(a - ami.rtg_vram_base, (uint16_t)v);
+        return;
+    }
+    if (ami.rtg_reg_base && a - ami.rtg_reg_base < 0x00010000u) {
+        uint32_t ro = a - ami.rtg_reg_base;
+        rtg_reg_write8(ro, (uint8_t)(v >> 8));
+        rtg_reg_write8(ro + 1u, (uint8_t)v);
+        return;
+    }
     if (a >= 0xFF000000u && a < 0xFF010000u) {
         autoconf_z3_write16(a, (uint16_t)v);
     }
@@ -824,6 +858,10 @@ static void AMI_HOT __attribute__((noinline)) write32_hi(uint32_t a, unsigned in
     if (p && (a & 0xFFFF) <= 0xFFFC) {
         wr16(p, off, (uint16_t)(v >> 16));
         wr16(p, off + 2, (uint16_t)(v & 0xFFFF));
+        return;
+    }
+    if (ami.rtg_vram_base && a - ami.rtg_vram_base < 0x01000000u) {
+        rtg_vram_write32(a - ami.rtg_vram_base, (uint32_t)v);
         return;
     }
     write32_split(a, v);

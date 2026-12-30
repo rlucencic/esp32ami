@@ -1957,6 +1957,11 @@ static uint32_t pin_latest(bool *wide)
 
 uint32_t amiga_screen_signature(void)
 {
+#ifdef AMI_32BIT
+    if (rtg_active()) {
+        return rtg_signature() ^ 0xA5A5A5A5u;
+    }
+#endif
     s_pinned_frame = ami.frames;
     bool wide;
     uint32_t sig = pin_latest(&wide);
@@ -1966,6 +1971,11 @@ uint32_t amiga_screen_signature(void)
 
 int amiga_screen_width(void)
 {
+#ifdef AMI_32BIT
+    if (rtg_active()) {
+        return rtg_width();
+    }
+#endif
     return s_wide ? WIDE_W : PIC_W;
 }
 
@@ -1992,6 +2002,12 @@ static void render(int y, uint16_t *dst, bool wide)
 
 void amiga_render_line_rgb565(int y, uint16_t *dst)
 {
+#ifdef AMI_32BIT
+    if (rtg_active()) {
+        rtg_render_line_rgb565(y, dst);
+        return;
+    }
+#endif
     render(y, dst, s_wide);
 }
 

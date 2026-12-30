@@ -83,6 +83,7 @@ typedef struct {
     int cpu_mhz;                /* A3000: 16 or 25 (0: default 25) */
     int fpu;                    /* A3000: 0 default (68882 at 25 MHz, 68881 at 16), 1 68881, 2 68882 */
     int cpu_type;               /* A4000: 0 68040 (default), 1 68EC030 (A4000/030) */
+    uint8_t *rtg_vram;          /* A3000/A4000: 4 MB Piccolo SD64 Zorro III RTG VRAM, or NULL */
 } amiga_config_t;
 
 typedef struct {
@@ -177,6 +178,9 @@ typedef struct {
     uint8_t ramsey_rev;             /* Ramsey version ($0D/$0F; 0: none) */
     bool sdmac;                     /* A3000 SuperDMAC + WD33C93A SCSI */
     bool a4000_ide;                 /* A4000 IDE at $DD2020 */
+    uint32_t rtg_vram_base;         /* Piccolo SD64 Z3 VRAM base (0: none/unconfigured) */
+    uint32_t rtg_reg_base;          /* Piccolo SD64 Z3 register base */
+    bool rtg_active;                /* RTG monitor switch active */
 } amiga_chips_t;
 void amiga_get_chips(amiga_chips_t *chips);
 
@@ -368,3 +372,7 @@ bool amiga_kickstart_version(const uint8_t *image, uint32_t size, int *major, in
 
 /* Queue a received byte for Paula's serial port (SERDATR + INT_RBF) */
 bool amiga_serial_receive(uint8_t byte);
+
+/* RTG (Piccolo SD64 Zorro III): true when RTG monitor output is active */
+bool amiga_rtg_active(void);
+bool amiga_rtg_mode(int *width, int *height, int *bpp);

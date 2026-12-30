@@ -128,6 +128,9 @@ typedef struct {
     uint8_t *z3_fast;               /* Zorro III fast RAM (autoconfig at $FF000000) */
     uint32_t z3_fast_size;
     uint32_t z3_base;
+    uint8_t *rtg_vram;              /* Piccolo SD64 4 MB RTG VRAM (Zorro III) */
+    uint32_t rtg_vram_base;
+    uint32_t rtg_reg_base;
 #endif
     int kick_major, kick_minor;     /* the Kickstart's version */
     uint8_t *rom;
@@ -316,6 +319,25 @@ uint32_t sdmac_read32(uint32_t a);
 void sdmac_write8(uint32_t a, uint8_t v);
 void sdmac_write16(uint32_t a, uint16_t v);
 void sdmac_write32(uint32_t a, uint32_t v);
+
+/* rtg.c: Piccolo SD64 (Cirrus CL-GD5434, 4 MB Zorro III RTG) */
+void rtg_reset(void);
+bool rtg_present(void);
+bool rtg_active(void);
+int rtg_width(void);
+int rtg_height(void);
+int rtg_bpp(void);
+uint32_t rtg_signature(void);
+void rtg_vblank(void);
+uint8_t rtg_reg_read8(uint32_t off);
+void rtg_reg_write8(uint32_t off, uint8_t v);
+uint8_t rtg_vram_read8(uint32_t off);
+uint16_t rtg_vram_read16(uint32_t off);
+uint32_t rtg_vram_read32(uint32_t off);
+void rtg_vram_write8(uint32_t off, uint8_t v);
+void rtg_vram_write16(uint32_t off, uint16_t v);
+void rtg_vram_write32(uint32_t off, uint32_t v);
+void rtg_render_line_rgb565(int y, uint16_t *dst);
 #endif
 #ifndef ESP_PLATFORM
 extern uint32_t cdtv_base;

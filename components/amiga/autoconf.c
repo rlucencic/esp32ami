@@ -22,6 +22,9 @@
 #define PRODUCT_FAST    1
 #define PRODUCT_HD      2
 #define PRODUCT_Z3_FAST 3
+#define MFR_HELFRICH    0x0893      /* 2195: Ingenieurbüro Helfrich (Piccolo SD64) */
+#define PRODUCT_SD64_RAM 10
+#define PRODUCT_SD64_REG 11
 
 typedef struct {
     uint8_t rom[16];                /* the configuration, as the OS reads it (before inverting) */
@@ -31,7 +34,7 @@ typedef struct {
 static board_t s_boards[3];
 static int s_count, s_current;
 #ifdef AMI_32BIT
-static board_t s_z3_boards[2];
+static board_t s_z3_boards[4];
 static int s_z3_count, s_z3_current;
 
 /* Zorro III extended size codes (er_Flags bit 5 set): 16 MB .. 2 GB */
@@ -97,6 +100,8 @@ void autoconf_reset(void)
     s_z3_count = 0;
     s_z3_current = 0;
     ami.z3_base = 0;
+    ami.rtg_vram_base = 0;
+    ami.rtg_reg_base = 0;
     if (ami.cpu32 && ami.z3_fast_size) {
         board_t *z = &s_z3_boards[s_z3_count++];
         z->rom[0] = 0x80 | 0x20 | z3_size_code(ami.z3_fast_size);   /* Zorro III, into memory list */
@@ -104,6 +109,22 @@ void autoconf_reset(void)
         z->rom[2] = 0x80 | 0x20;                                    /* memory space, extended size */
         z->rom[4] = MANUFACTURER >> 8;
         z->rom[5] = MANUFACTURER & 0xFF;
+    }
+    if (ami.cpu32 && ami.rtg_vram) {
+        /* Piccolo SD64 VRAM (16 MB Zorro III window, 4 MB VRAM, not in Exec memory list) */
+        board_t *zr = &s_z3_boards[s_z3_count++];
+        zr->rom[0] = 0x80;                                          /* Zorro III, 16 MB */
+        zr->rom[1] = PRODUCT_SD64_RAM;
+        zr->rom[2] = 0x80 | 0x20;                                   /* memory space, extended size */
+        zr->rom[4] = MFR_HELFRICH >> 8;
+        zr->rom[5] = MFR_HELFRICH & 0xFF;
+        /* Piccolo SD64 Registers (64 KB Zorro III I/O space) */
+        board_t *zg = &s_z3_boards[s_z3_count++];
+        zg->rom[0] = 0x80 | 0x01;                                   /* Zorro III, 64 KB */
+        zg->rom[1] = PRODUCT_SD64_REG;
+        zg->rom[2] = 0x00;                                          /* I/O space */
+        zg->rom[4] = MFR_HELFRICH >> 8;
+        zg->rom[5] = MFR_HELFRICH & 0xFF;
     }
 #endif
 }
@@ -204,6 +225,18 @@ uint16_t autoconf_z3_read16(uint32_t a)
     return (uint16_t)(autoconf_z3_read8(a & ~1u) << 8 | 0xFF);
 }
 
+static void z3_configured(const board_t *b, uint32_t base)
+{
+    if (b->rom[1] == PRODUCT_Z3_FAST) {
+        ami.z3_base = base;
+        mem_update_map();
+    } else if (b->rom[1] == PRODUCT_SD64_RAM) {
+        ami.rtg_vram_base = base;
+    } else if (b->rom[1] == PRODUCT_SD64_REG) {
+        ami.rtg_reg_base = base;
+    }
+}
+
 void autoconf_z3_write8(uint32_t a, uint8_t v)
 {
     if (s_z3_current >= s_z3_count || (a & 1)) {
@@ -211,9 +244,8 @@ void autoconf_z3_write8(uint32_t a, uint8_t v)
     }
     uint32_t off = a & 0xFFFF;
     if (off == 0x44) {
-        ami.z3_base = (uint32_t)v << 24;
+        z3_configured(&s_z3_boards[s_z3_current], (uint32_t)v << 24);
         s_z3_current++;
-        mem_update_map();
     } else if (off == 0x4C) {
         s_z3_current++;
     }
@@ -226,9 +258,8 @@ void autoconf_z3_write16(uint32_t a, uint16_t v)
     }
     uint32_t off = a & 0xFFFF;
     if (off == 0x44) {
-        ami.z3_base = (uint32_t)v << 16;
+        z3_configured(&s_z3_boards[s_z3_current], (uint32_t)v << 16);
         s_z3_current++;
-        mem_update_map();
     } else if (off == 0x4C) {
         s_z3_current++;
     } else {
